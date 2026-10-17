@@ -31,16 +31,22 @@ class TradeStationStopHandler implements TrainStopHandler {
         trainExecution.paidStopIndex(),
       );
     // Share revenue with the station owner if it's not the current player
-    if (trainOwner !== stationOwner) {
-      stationOwner.addGold(gold, station.tile());
-      mg.stats().trainExternalTrade(stationOwner, gold);
+    // terron 07.10: «Изгой» (Ленд-лиз) получает за торговлю с ДРУГИМИ меньше.
+    const foreign = trainOwner !== stationOwner;
+    if (foreign) {
+      const stationGold = stationOwner.tradeIncomeAfterSanctions(gold);
+      stationOwner.addGold(stationGold, station.tile());
+      mg.stats().trainExternalTrade(stationOwner, stationGold);
       // terron: ROI-лог — чужой поезд у вашей станции. Спека: airport.md
-      recordEconomyGold(mg, stationOwner, "railExt", gold);
+      recordEconomyGold(mg, stationOwner, "railExt", stationGold);
     }
-    trainOwner.addGold(gold, station.tile());
-    mg.stats().trainSelfTrade(trainOwner, gold);
+    const trainGold = foreign
+      ? trainOwner.tradeIncomeAfterSanctions(gold)
+      : gold;
+    trainOwner.addGold(trainGold, station.tile());
+    mg.stats().trainSelfTrade(trainOwner, trainGold);
     // terron: ROI-лог — self-трейд поездов = «фирменный» доход фабрики (она гоняет поезда).
-    recordEconomyGold(mg, trainOwner, "factory", gold);
+    recordEconomyGold(mg, trainOwner, "factory", trainGold);
   }
 }
 

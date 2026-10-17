@@ -184,6 +184,60 @@ function dateRu(d: string | null): string {
 }
 const td = (k: string) => translateText(`dossier.${k}`);
 
+// terron 08.10: разделы вкладки «Достижения». Семейство вне списков ниже
+// попадает в «Игру» — новая ачивка не пропадёт, а просто встанет в общий раздел.
+export type AchGroup = "game" | "events" | "keys" | "special";
+export const ACH_GROUP_ORDER: AchGroup[] = ["game", "events", "keys", "special"];
+const ACH_EVENTS = new Set([
+  "golden",
+  "diamond",
+  "rings",
+  "streak_win",
+  "streak_bad",
+  "streak_golden",
+  "streak_diamond",
+]);
+// Ачивки-ключи закрытых ульт (platform-api/src/ults.ts).
+const ACH_KEYS = new Set([
+  "closed_country",
+  "piracy",
+  "pride",
+  "fanaticism",
+  "victory_banner",
+  "spaceport",
+  "peaceful_sky",
+  "rail_gun",
+  "fuel",
+  "walking",
+  "terraforming",
+  "train_depot",
+  "nuclear_plant",
+  "greens",
+  "peace_palace",
+  "olympics",
+]);
+/** Выдаются руками (special_awards в API): участникам сходок и т.п. */
+export const HAND_GRANTED = /^meetup_/;
+const ACH_SPECIAL = new Set(["tester"]);
+export function achGroupOf(fam: string): AchGroup {
+  if (HAND_GRANTED.test(fam) || ACH_SPECIAL.has(fam)) return "special";
+  if (ACH_EVENTS.has(fam)) return "events";
+  if (ACH_KEYS.has(fam)) return "keys";
+  return "game";
+}
+function achGroupTitle(g: AchGroup): string {
+  switch (g) {
+    case "game":
+      return L("Игра", "Gameplay");
+    case "events":
+      return L("Серии и события", "Streaks and events");
+    case "keys":
+      return L("Ключи ульт", "Ultimate keys");
+    case "special":
+      return L("Особые", "Special");
+  }
+}
+
 // terron: редкость по тиру (как progress.petridish): 1 зелёная, 2 синяя, 3 фиол, 4+ золото.
 interface TierStyle {
   c: string;
@@ -911,16 +965,36 @@ export class ProfilePage extends BaseModal {
       arr.push(a);
       fams.set(a.family, arr);
     }
-    return html`<div
-      style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;margin-top:6px"
-    >
-      ${[...fams.entries()].map(([fam, tiers]) =>
-        this.familyCard(
-          fam,
-          tiers.sort((a, b) => a.tier - b.tier),
-        ),
-      )}
-    </div>`;
+    // terron 08.10: семейства разложены по разделам (просьба владельца: 54
+    // ачивки сплошной стеной не читались, «особые» терялись среди обычных).
+    const groups = new Map<AchGroup, [string, TerronAchievement[]][]>();
+    for (const [fam, tiers] of fams) {
+      // Выдаваемые руками (сходки) у тех, кто их не получал, не показываем:
+      // «0/1 Был на первой сходке» — не цель, к которой можно идти.
+      if (HAND_GRANTED.test(fam) && !tiers.some((t) => t.unlockedAt)) continue;
+      const g = achGroupOf(fam);
+      const arr = groups.get(g) ?? [];
+      arr.push([fam, tiers.sort((a, b) => a.tier - b.tier)]);
+      groups.set(g, arr);
+    }
+    return html`${ACH_GROUP_ORDER.filter((g) => groups.has(g)).map((g) => {
+      const list = groups.get(g)!;
+      const all = list.flatMap(([, t]) => t);
+      const got = all.filter((a) => a.unlockedAt).length;
+      return html`<div
+          style="display:flex;align-items:baseline;gap:8px;margin:16px 0 8px;font-family:var(--t-display, inherit);text-transform:uppercase;letter-spacing:.04em;font-weight:700"
+        >
+          ${achGroupTitle(g)}
+          <span style="font-size:12px;opacity:.5;font-weight:400"
+            >${got}/${all.length}</span
+          >
+        </div>
+        <div
+          style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px"
+        >
+          ${list.map(([fam, tiers]) => this.familyCard(fam, tiers))}
+        </div>`;
+    })}`;
   }
 
   private familyName(fam: string, tiers: TerronAchievement[]): string {

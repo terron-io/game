@@ -1,29 +1,52 @@
 import { html, LitElement, TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import {
+  cancelAccountDeletion,
+  getDeletionState,
   getMyProfile,
   invalidateUserMe,
+  requestAccountDeletion,
   updateMe,
+  type DeletionReason,
+  type DeletionState,
   type TerronProfile,
 } from "./Api";
 import {
   loginWithCode,
+  loginWithApple,
+  loginWithGoogle,
   logOut,
   notifyAuthChanged,
   sendMagicLink,
 } from "./Auth";
 import { platformIcon, platformLabel } from "./components/ui/platformBadge";
 import {
+  androidGoogleIdToken,
+  googleSignInMode,
+  mountGoogleButton,
+} from "./GoogleSignIn";
+import {
   platformAlreadyAuthorized,
   platformLoginPending,
   platformAuthAvailable,
   platformSignIn,
 } from "./PlatformAuth";
+import {
+  GUEST_PROGRESS_EVENT,
+  guestProgressNow,
+  loadGuestProgress,
+} from "./GuestProgress";
 import { Host } from "./PlatformHost";
 import { platformLoginPreview } from "./PlatformLoginPreview";
-import { toast } from "./Toast";
+import { confirmDialog, toast } from "./Toast";
 import type { UsernameInput } from "./UsernameInput";
-import { brandDisplay, L, onPlatformSurface, translateText } from "./Utils";
+import {
+  brandDisplay,
+  getCurrentLang,
+  L,
+  onPlatformSurface,
+  translateText,
+} from "./Utils";
 
 /** Игра открыта внутри iframe площадки (Яндекс.Игры/VK/…). Класс ставит
  *  index.html синхронно, ещё до загрузки SDK — годится для первого рендера.
@@ -64,9 +87,24 @@ export class AccountSettings extends LitElement {
   // согласие с условиями — базово включено (юзер может снять).
   // Apple UGC 1.2: активное согласие — по умолчанию НЕ отмечено, юзер сам ставит.
   @state() private acceptTerms = false;
+  // terron 14.10: мигнуть галочкой согласия, когда жмут вход без неё.
+  @state() private termsNudge = 0;
   @state() private platformLoggingIn = false;
+  @state() private googleBusy = false;
   // под-раздел из /account/<view>: "delete" → страница удаления (только залогиненным).
   @property({ type: String }) view = "";
+  // terron 12.10: состояние страницы удаления (/account/delete).
+  @state() private delState: DeletionState | null = null;
+  @state() private delLoadFailed = false;
+  private delLoading = false;
+  @state() private delReason: DeletionReason | null = null;
+  @state() private delText = "";
+  @state() private delPhrase = "";
+  @state() private delBusy = false;
+  @state() private delError = "";
+  /** terron 10.10: поп-ап входа (LoginPopup.ts) — только карточка входа, без
+   *  айдентики, списка «что даёт аккаунт» и сброса сессии. */
+  @property({ type: Boolean }) compact = false;
 
   createRenderRoot() {
     return this; // light DOM → тема применяется
@@ -90,7 +128,11 @@ export class AccountSettings extends LitElement {
     // 2 секунды (репорт владельца 01.08).
     window.addEventListener("gp-login-pending", this.onLoginPending);
     window.addEventListener("gp-login-done", this.onLoginDone);
+    window.addEventListener(GUEST_PROGRESS_EVENT, this.onGuestProgress);
+    void loadGuestProgress();
   }
+
+  private onGuestProgress = () => this.requestUpdate();
 
   private onLoginPending = () => {
     this.platformLoggingIn = true;
@@ -113,6 +155,7 @@ export class AccountSettings extends LitElement {
     window.removeEventListener("terron-auth-changed", this.onGpReady);
     window.removeEventListener("gp-login-pending", this.onLoginPending);
     window.removeEventListener("gp-login-done", this.onLoginDone);
+    window.removeEventListener(GUEST_PROGRESS_EVENT, this.onGuestProgress);
   }
 
   private startResendCooldown(sec = 45): void {
@@ -129,6 +172,9 @@ export class AccountSettings extends LitElement {
   }
 
   render(): TemplateResult {
+    // поп-ап входа (LoginPopup) открывают только гостю — форму рисуем сразу,
+    // без «Загрузка…»
+    if (this.loading && this.compact) return this.renderLoginOptions();
     if (this.loading) {
       // ⚠️ ВНУТРИ ПЛОЩАДКИ ПУСТОГО ЭКРАНА БЫТЬ НЕ ДОЛЖНО. Автовход идёт сам и на
       // телефоне занимает секунды, а игрок за это время видел три разных экрана
@@ -148,93 +194,398 @@ export class AccountSettings extends LitElement {
         ${this.profile ? this.renderDeleteView() : this.renderLoginOptions()}
       </div>`;
     }
+    if (this.compact) {
+      if (this.profile) {
+        // уже вошли (мимо формы) — закрыть поп-ап; не из самого render
+        queueMicrotask(() =>
+          this.dispatchEvent(new CustomEvent("login-popup-done", { bubbles: true })),
+        );
+        return html``;
+      }
+      return this.renderLoginOptions();
+    }
     return html`<div class="t-page">
       ${this.profile ? this.renderSettings() : this.renderLoginOptions()}
     </div>`;
   }
 
-  // Страница «Удаление аккаунта» в нашем дизайне (terron-тема). Запрос — письмом
-  // (как раньше в статике), без in-app кнопки/эндпоинта. Двуязычная.
+  /** Карточка входа — одна и та же на странице аккаунта и в поп-апе. */
+  private renderLoginCard(): TemplateResult {
+    return html`
+          <!-- карточка входа -->
+          <div
+            style="flex:1 1 290px;min-width:260px;background:var(--t-parchment,#fff);border:1px solid var(--t-ink,#2b2a24);box-shadow:var(--t-shadow);padding:18px"
+          >
+            <p
+              class="t-muted"
+              style="margin-bottom:14px;text-align:center;font-size:13px"
+            >
+              ${translateText("account_modal.sign_in_desc")}
+            </p>
+            <!-- terron: вход через Discord временно отключён (бэкенд 404). -->
+            <!-- ⚠️ ПЛОЩАДКА БЕЗ СВОЕГО ВХОДА = ПУСТАЯ КАРТОЧКА. Раньше условие
+                 было просто «мы на площадке», и там, где платформенный вход
+                 невозможен (наш сервер не может подтвердить игрока), человек
+                 видел текст без единой кнопки — войти нельзя вообще никак
+                 (репорт владельца 30.08 из их QA-инструмента). Теперь в таком
+                 случае показываем ОБЫЧНЫЙ вход по почте: он наш собственный,
+                 работает везде и никуда игрока не уводит. -->
+            ${platformAlreadyAuthorized() && !platformAuthAvailable()
+              ? this.renderPlatformKnowsYou()
+              : isOnGamePlatform() && platformAuthAvailable()
+                ? this.renderPlatformLogin()
+                : html`
+                    ${this.sent
+                      ? this.renderCodeStage()
+                      : this.renderEmailStage()}
+                    ${this.sent ? "" : this.renderGoogle()}
+                    ${this.sent ? "" : this.renderApple()}
+                    ${this.sent ? "" : this.renderTerms()}
+
+                    <!-- успокаивающий текст: вход у НАС, не «хз где» -->
+                    <div
+                      class="t-muted"
+                      style="font-size:11.5px;line-height:1.5;margin-top:14px;text-align:center"
+                    >
+                      ${L(
+                        "Без пароля. Вход по коду из письма — прямо на TERRON.io, не через сторонние сервисы. Хранится только почта; играть можно и без аккаунта.",
+                        "No password. Sign in with an email code — right on TERRON.io, no third parties. We store only your email; you can play without an account.",
+                      )}
+                    </div>
+                  `}
+          </div>
+    `;
+  }
+
+  // terron 12.10: страница «Удаление аккаунта» — заявка в самой игре.
+  // Почтовый аккаунт: причина → письмо со ссылкой → 30 дней срока, на 25-й день
+  // напоминание; молчание = удаляем (решение владельца 12.10). Аккаунт с площадки
+  // (почты нет): причина + фраза «удалить» → срок идёт сразу. Отмена — кнопкой
+  // здесь или ссылкой из письма. Сервер — platform-api/src/accountDeletion.ts.
   private renderDeleteView(): TemplateResult {
-    const email = this.profile?.user.email ?? "";
-    const mailto =
-      "mailto:support@terron.io?subject=" +
-      encodeURIComponent(
-        L("Запрос на удаление аккаунта", "Account deletion request"),
-      ) +
-      "&body=" +
-      encodeURIComponent(
-        L(
-          "Прошу удалить мой аккаунт terron и связанные персональные данные.",
-          "Please delete my terron account and the associated personal data.",
-        ) +
-          (email
-            ? `\n\n${L("Почта аккаунта", "Account email")}: ${email}`
-            : ""),
-      );
+    const back = html`<button
+      class="t-btn ghost"
+      @click=${() => {
+        this.view = "";
+        history.replaceState(history.state, "", "/account");
+      }}
+    >
+      ${L("Назад", "Back")}
+    </button>`;
+    const st = this.delState;
+    if (!st) {
+      return html`<h3 class="t-h3" style="margin-top:0">
+          ${L("Удаление аккаунта", "Delete account")}
+        </h3>
+        <div class="t-muted">
+          ${this.delLoadFailed
+            ? L(
+                "Не удалось загрузить. Проверь соединение и открой страницу ещё раз.",
+                "Could not load. Check your connection and reopen the page.",
+              )
+            : L("Загрузка…", "Loading…")}
+        </div>
+        <div style="margin-top:18px">${back}</div>`;
+    }
+    if (st.active) return this.renderDeletionActive(st, back);
+
+    const reasons: [DeletionReason, string][] = [
+      ["not_playing", L("Больше не играю", "I don't play anymore")],
+      ["privacy", L("Беспокоюсь о своих данных", "Privacy concerns")],
+      ["too_much_time", L("Отнимает слишком много времени", "Takes too much time")],
+      ["bad_experience", L("Не понравилась игра", "I didn't like the game")],
+      ["new_account", L("Завожу другой аккаунт", "Making another account")],
+      ["other", L("Другое", "Other")],
+    ];
+    const needPhrase = !st.hasEmail;
+    const phraseOk = ["удалить", "delete"].includes(
+      this.delPhrase.trim().toLowerCase(),
+    );
+    const canSubmit =
+      !!this.delReason &&
+      (this.delReason !== "other" || this.delText.trim().length >= 3) &&
+      (!needPhrase || phraseOk) &&
+      !this.delBusy;
     return html`
       <h3 class="t-h3" style="margin-top:0">
         ${L("Удаление аккаунта", "Delete account")}
       </h3>
       <p class="t-muted" style="line-height:1.6">
         ${L(
-          "Вы можете запросить удаление аккаунта TERRON.io и связанных персональных данных. Удаление необратимо: прогресс, рейтинг, достижения и баланс валют (ценные бумаги и кровавые алмазы) будут стёрты.",
-          "You can request deletion of your TERRON.io account and the associated personal data. Deletion is irreversible: progress, rating, achievements and your currency balance (securities and blood diamonds) will be wiped.",
+          "Удаление необратимо: прогресс, рейтинг, достижения, скины и баланс валют (ценные бумаги и кровавые алмазы) будут стёрты.",
+          "Deletion is irreversible: progress, rating, achievements, skins and your currency balance (securities and blood diamonds) will be wiped.",
         )}
       </p>
       <h3 class="t-h3">${L("Как это работает", "How it works")}</h3>
       <ol class="t-muted" style="line-height:1.7;padding-left:20px">
+        ${needPhrase
+          ? html`<li>
+              ${L(
+                "Укажи причину и подтверди удаление фразой ниже.",
+                "Pick a reason and confirm with the phrase below.",
+              )}
+            </li>`
+          : html`<li>
+                ${L(
+                  "Укажи причину — на почту аккаунта придёт письмо со ссылкой подтверждения (действует 3 дня).",
+                  "Pick a reason — we'll email a confirmation link to your account address (valid for 3 days).",
+                )}
+              </li>
+              <li>
+                ${L(
+                  `После подтверждения идёт срок ${st.graceDays} дней. Первые ${st.activityGraceHours ?? 48} часа аккаунтом можно пользоваться, а вход позже отменит удаление.`,
+                  `After you confirm, a ${st.graceDays}-day period starts. You can keep using the account for ${st.activityGraceHours ?? 48} hours; signing in after that cancels the deletion.`,
+                )}
+              </li>`}
         <li>
-          ${L(
-            "Вы отправляете запрос с привязанной к аккаунту почты.",
-            "You send a request from the email linked to your account.",
-          )}
+          ${needPhrase
+            ? L(
+                `Затем идёт срок ${st.graceDays} дней. Первые ${st.activityGraceHours ?? 48} часа можно играть, а вход в игру позже отменит удаление.`,
+                `Then a ${st.graceDays}-day period starts. You can keep playing for ${st.activityGraceHours ?? 48} hours; opening the game after that cancels the deletion.`,
+              )
+            : L(
+                "За 5 дней до конца срока пришлём напоминание со ссылкой отмены.",
+                "5 days before the end we'll send a reminder with a cancel link.",
+              )}
         </li>
         <li>
           ${L(
-            "Аккаунт помечается на удаление — действует льготный период 30 дней, любой вход в это время отменяет удаление.",
-            "The account is marked for deletion — there is a 30-day grace period, and any sign-in during it cancels the deletion.",
-          )}
-        </li>
-        <li>
-          ${L(
-            "По истечении 30 дней аккаунт и персональные данные удаляются.",
-            "After 30 days the account and personal data are removed.",
+            "Если не отменить — аккаунт и персональные данные удаляются.",
+            "If you don't cancel, the account and personal data are deleted.",
           )}
         </li>
       </ol>
-      <div style="margin-top:18px;display:flex;gap:12px;flex-wrap:wrap">
-        <a class="t-btn danger" style="text-decoration:none" href=${mailto}>
-          ${L("Запросить удаление", "Request deletion")}
-        </a>
-        <button
-          class="t-btn ghost"
-          @click=${() => {
-            this.view = "";
-            history.replaceState(history.state, "", "/account");
-          }}
-        >
-          ${L("Назад", "Back")}
-        </button>
+
+      <div style="margin-top:14px;font-weight:600">
+        ${L("Почему удаляешь аккаунт?", "Why are you deleting your account?")}
       </div>
-      <div
-        class="t-muted"
-        style="font-size:12px;margin-top:18px;line-height:1.5"
-      >
-        ${L(
-          "Часть обезличенных/агрегированных данных и данные, которые мы обязаны хранить по закону, могут сохраняться после удаления. См.",
-          "Some anonymized/aggregated data and data we are legally required to keep may be retained after deletion. See",
+      <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">
+        ${reasons.map(
+          ([id, label]) => html`<label
+            style="display:flex;gap:8px;align-items:center;cursor:pointer"
+          >
+            <input
+              type="radio"
+              name="del-reason"
+              .checked=${this.delReason === id}
+              @change=${() => (this.delReason = id)}
+            />
+            <span>${label}</span>
+          </label>`,
         )}
-        <a
-          href="/privacy"
-          data-hard-nav
-          class="t-link"
-          style="cursor:pointer"
-          @click=${(e: Event) => openLegal(e, "privacy")}
-          >${L("Политику конфиденциальности", "Privacy Policy")}</a
-        >.
       </div>
+      <textarea
+        class="t-input"
+        rows="3"
+        maxlength="500"
+        style="width:100%;margin-top:10px;resize:vertical"
+        placeholder=${L(
+          "Расскажи подробнее (по желанию)",
+          "Tell us more (optional)",
+        )}
+        .value=${this.delText}
+        @input=${(e: Event) =>
+          (this.delText = (e.target as HTMLTextAreaElement).value)}
+      ></textarea>
+      ${needPhrase
+        ? html`<div style="margin-top:12px">
+            <div class="t-muted" style="font-size:13px;margin-bottom:6px">
+              ${L(
+                "У аккаунта нет почты (вход через площадку). Чтобы подтвердить, напиши слово «удалить»:",
+                "Your account has no email (signed in via a platform). To confirm, type the word “delete”:",
+              )}
+            </div>
+            <input
+              class="t-input"
+              style="width:100%;max-width:260px"
+              autocomplete="off"
+              .value=${this.delPhrase}
+              @input=${(e: Event) =>
+                (this.delPhrase = (e.target as HTMLInputElement).value)}
+            />
+          </div>`
+        : html`<div class="t-muted" style="font-size:13px;margin-top:10px">
+            ${L("Письмо придёт на", "The email will go to")}
+            <b>${st.emailMasked ?? ""}</b>
+          </div>`}
+      ${this.delError
+        ? html`<div style="color:#b23b3b;margin-top:10px;font-size:13px">
+            ${this.delError}
+          </div>`
+        : ""}
+      <div style="margin-top:18px;display:flex;gap:12px;flex-wrap:wrap">
+        <button
+          class="t-btn danger"
+          ?disabled=${!canSubmit}
+          @click=${() => void this.submitDeletion(needPhrase)}
+        >
+          ${this.delBusy
+            ? L("Отправляем…", "Sending…")
+            : needPhrase
+              ? L("Удалить аккаунт", "Delete account")
+              : L("Отправить письмо", "Send email")}
+        </button>
+        ${back}
+      </div>
+      ${this.renderDeletionFootnote()}
     `;
+  }
+
+  /** Заявка уже есть: ждёт подтверждения из письма или идёт срок. */
+  private renderDeletionActive(
+    st: DeletionState,
+    back: TemplateResult,
+  ): TemplateResult {
+    const a = st.active!;
+    const date = a.scheduledFor
+      ? new Date(a.scheduledFor).toLocaleDateString(
+          getCurrentLang() === "ru" ? "ru-RU" : "en-GB",
+          { day: "numeric", month: "long", year: "numeric" },
+        )
+      : "";
+    return html`
+      <h3 class="t-h3" style="margin-top:0">
+        ${L("Удаление аккаунта", "Delete account")}
+      </h3>
+      ${a.status === "pending"
+        ? html`<p style="line-height:1.6">
+            ${L(
+              "Мы отправили письмо со ссылкой подтверждения на",
+              "We've sent a confirmation link to",
+            )}
+            <b>${st.emailMasked ?? ""}</b>.
+            ${L(
+              "Срок пойдёт после того, как ты нажмёшь кнопку в письме. Ссылка действует 3 дня.",
+              "The period starts once you press the button in the email. The link is valid for 3 days.",
+            )}
+          </p>`
+        : html`<p style="line-height:1.6">
+            ${L("Аккаунт будет удалён", "Your account will be deleted on")}
+            <b>${date}</b>.
+            ${L(
+              "До этого дня удаление можно отменить — прогресс и баланс сохранятся. Вход в аккаунт позже чем через 48 часов после подтверждения отменит удаление сам.",
+              "You can cancel until then — your progress and balance stay. Signing in more than 48 hours after confirming cancels the deletion automatically.",
+            )}
+          </p>`}
+      ${this.delError
+        ? html`<div style="color:#b23b3b;margin-top:10px;font-size:13px">
+            ${this.delError}
+          </div>`
+        : ""}
+      <div style="margin-top:18px;display:flex;gap:12px;flex-wrap:wrap">
+        <button
+          class="t-btn"
+          ?disabled=${this.delBusy}
+          @click=${() => void this.cancelDeletion()}
+        >
+          ${a.status === "pending"
+            ? L("Отозвать заявку", "Withdraw request")
+            : L("Отменить удаление", "Cancel deletion")}
+        </button>
+        ${back}
+      </div>
+      ${this.renderDeletionFootnote()}
+    `;
+  }
+
+  private renderDeletionFootnote(): TemplateResult {
+    return html`<div
+      class="t-muted"
+      style="font-size:12px;margin-top:18px;line-height:1.5"
+    >
+      ${L(
+        "Заказы и обезличенная статистика матчей хранятся без привязки к человеку — этого требует учёт платежей. См.",
+        "Orders and anonymized match statistics are kept without a link to you — payment accounting requires it. See",
+      )}
+      <a
+        href="/privacy"
+        data-hard-nav
+        class="t-link"
+        style="cursor:pointer"
+        @click=${(e: Event) => openLegal(e, "privacy")}
+        >${L("Политику конфиденциальности", "Privacy Policy")}</a
+      >.
+    </div>`;
+  }
+
+  private async loadDeletionState(): Promise<void> {
+    if (this.delLoading) return;
+    this.delLoading = true;
+    this.delLoadFailed = false;
+    try {
+      const st = await getDeletionState();
+      this.delState = st;
+      this.delLoadFailed = !st;
+    } finally {
+      this.delLoading = false;
+    }
+  }
+
+  private async submitDeletion(needPhrase: boolean): Promise<void> {
+    if (!this.delReason) return;
+    if (
+      needPhrase &&
+      !(await confirmDialog(
+        L(
+          "Точно удалить аккаунт? Отменить можно будет только в течение срока.",
+          "Really delete your account? You can only cancel during the grace period.",
+        ),
+        L("Удалить", "Delete"),
+        L("Нет", "No"),
+      ))
+    ) {
+      return;
+    }
+    this.delBusy = true;
+    this.delError = "";
+    try {
+      const r = await requestAccountDeletion({
+        reason: this.delReason,
+        reasonText: this.delText.trim(),
+        confirmPhrase: needPhrase ? this.delPhrase.trim() : undefined,
+      });
+      if (!r.ok) {
+        this.delError =
+          r.reason === "phrase"
+            ? L("Фраза не совпадает.", "The phrase doesn't match.")
+            : r.reason === "email_failed"
+              ? L(
+                  "Письмо не отправилось. Попробуй позже или напиши в support@terron.io.",
+                  "The email failed to send. Try later or write to support@terron.io.",
+                )
+              : r.reason === "rate_limited"
+                ? L("Слишком часто. Подожди минуту.", "Too often. Wait a minute.")
+                : L("Не получилось. Попробуй ещё раз.", "Something went wrong. Try again.");
+        return;
+      }
+      await this.loadDeletionState();
+      window.dispatchEvent(new CustomEvent("terron-deletion-changed"));
+    } finally {
+      this.delBusy = false;
+    }
+  }
+
+  private async cancelDeletion(): Promise<void> {
+    this.delBusy = true;
+    this.delError = "";
+    try {
+      const ok = await cancelAccountDeletion();
+      if (!ok) {
+        this.delError = L(
+          "Не получилось отменить. Попробуй ещё раз.",
+          "Could not cancel. Try again.",
+        );
+        return;
+      }
+      toast(L("Удаление отменено", "Deletion cancelled"), "success");
+      this.delReason = null;
+      this.delText = "";
+      this.delPhrase = "";
+      await this.loadDeletionState();
+      window.dispatchEvent(new CustomEvent("terron-deletion-changed"));
+    } finally {
+      this.delBusy = false;
+    }
   }
 
   private renderSettings(): TemplateResult {
@@ -400,6 +751,11 @@ export class AccountSettings extends LitElement {
       return;
     }
     this.saved = true;
+    // terron 10.10: игровой ник шёл за именем аккаунта (взят при входе) —
+    // сменил имя в досье, а в игре остался старый (репорт в «тз карты»).
+    // Ник, совпадающий со старым именем аккаунта, едет за новым; свой
+    // отдельный ник игрока не трогаем.
+    if (patch.name) syncGameNickAfterRename(this.profile.user.name, patch.name);
     await this.load();
   }
 
@@ -499,6 +855,7 @@ export class AccountSettings extends LitElement {
     // показываем превью платформенного экрана с описанием развилки.
     const preview = platformLoginPreview(this.renderBenefits());
     if (preview) return preview;
+    if (this.compact) return this.renderLoginCard();
     return html`
       <div style="max-width:760px;margin:0 auto">
         <!-- айдентика -->
@@ -514,6 +871,17 @@ export class AccountSettings extends LitElement {
               "Sign in to save your progress and claim what's yours.",
             )}
           </div>
+          ${(guestProgressNow()?.games ?? 0) > 0
+            ? html`<div
+                class="account-guest-carry"
+                style="display:inline-block;margin-top:10px;padding:6px 12px;background:#f6e7b8;border:1px solid rgba(43,42,36,.25);color:var(--t-ink);font-weight:600;font-size:13px"
+              >
+                ${L(
+                  `Матчи этого браузера (${guestProgressNow()!.games}) перенесутся в аккаунт вместе с ачивками за них`,
+                  `This browser's matches (${guestProgressNow()!.games}) move to your account, with their achievements`,
+                )}
+              </div>`
+            : ""}
         </div>
 
         <div
@@ -521,46 +889,7 @@ export class AccountSettings extends LitElement {
         >
           ${this.renderBenefits()}
 
-          <!-- карточка входа -->
-          <div
-            style="flex:1 1 290px;min-width:260px;background:var(--t-parchment,#fff);border:1px solid var(--t-ink,#2b2a24);box-shadow:var(--t-shadow);padding:18px"
-          >
-            <p
-              class="t-muted"
-              style="margin-bottom:14px;text-align:center;font-size:13px"
-            >
-              ${translateText("account_modal.sign_in_desc")}
-            </p>
-            <!-- terron: вход через Discord временно отключён (бэкенд 404). -->
-            <!-- ⚠️ ПЛОЩАДКА БЕЗ СВОЕГО ВХОДА = ПУСТАЯ КАРТОЧКА. Раньше условие
-                 было просто «мы на площадке», и там, где платформенный вход
-                 невозможен (наш сервер не может подтвердить игрока), человек
-                 видел текст без единой кнопки — войти нельзя вообще никак
-                 (репорт владельца 30.08 из их QA-инструмента). Теперь в таком
-                 случае показываем ОБЫЧНЫЙ вход по почте: он наш собственный,
-                 работает везде и никуда игрока не уводит. -->
-            ${platformAlreadyAuthorized() && !platformAuthAvailable()
-              ? this.renderPlatformKnowsYou()
-              : isOnGamePlatform() && platformAuthAvailable()
-                ? this.renderPlatformLogin()
-                : html`
-                    ${this.sent
-                      ? this.renderCodeStage()
-                      : this.renderEmailStage()}
-                    ${this.sent ? "" : this.renderTerms()}
-
-                    <!-- успокаивающий текст: вход у НАС, не «хз где» -->
-                    <div
-                      class="t-muted"
-                      style="font-size:11.5px;line-height:1.5;margin-top:14px;text-align:center"
-                    >
-                      ${L(
-                        "Без пароля. Вход по коду из письма — прямо на TERRON.io, не через сторонние сервисы. Хранится только почта; играть можно и без аккаунта.",
-                        "No password. Sign in with an email code — right on TERRON.io, no third parties. We store only your email; you can play without an account.",
-                      )}
-                    </div>
-                  `}
-          </div>
+          ${this.renderLoginCard()}
         </div>
 
         <div style="text-align:center;margin-top:16px">
@@ -809,9 +1138,18 @@ export class AccountSettings extends LitElement {
 
   // Чек «принимаю условия» — базово включён; гейтит отправку кода.
   private renderTerms(): TemplateResult {
-    return html`<label
-      style="display:flex;gap:8px;align-items:flex-start;margin-top:12px;cursor:pointer"
-    >
+    return html`<style>
+        @keyframes terron-terms-nudge {
+          0%, 100% { outline-color: transparent; background: transparent; }
+          25%, 75% { outline-color: var(--t-red, #b3261e); background: rgba(179, 38, 30, 0.12); }
+        }
+        .terms-nudge { animation: terron-terms-nudge 0.5s ease-in-out 3; }
+      </style>
+      <label
+        data-terms-row
+        class=${this.termsNudge % 2 === 1 ? "terms-nudge" : ""}
+        style="display:flex;gap:8px;align-items:flex-start;margin-top:12px;cursor:pointer;outline:2px solid transparent;outline-offset:3px"
+      >
       <input
         type="checkbox"
         .checked=${this.acceptTerms}
@@ -844,6 +1182,161 @@ export class AccountSettings extends LitElement {
         )}
       </span>
     </label>`;
+  }
+
+  // terron 10.10: Google — ПОД почтой (решение владельца: основной вход — по
+  // почте, Google — запасной). terron 07.10: только на сайте и в Android-апке
+  // (GoogleSignIn.googleSignInMode). Кнопка появляется после согласия с условиями:
+  // согласие активное (Apple UGC 1.2), а кнопка Google сразу заводит аккаунт.
+  private renderGoogle(): TemplateResult | string {
+    const mode = googleSignInMode();
+    if (!mode) return "";
+    const divider = html`<div
+      class="t-muted"
+      style="display:flex;align-items:center;gap:10px;margin:14px 0;font-size:12px"
+    >
+      <span style="flex:1;height:1px;background:currentColor;opacity:.3"></span>
+      ${L("или", "or")}
+      <span style="flex:1;height:1px;background:currentColor;opacity:.3"></span>
+    </div>`;
+    if (!this.acceptTerms || mode === "android") {
+      return html`${divider}<button
+          class="t-btn t-btn-alt"
+          style="width:100%;display:flex;align-items:center;justify-content:center;gap:10px"
+          ?disabled=${this.googleBusy}
+          @click=${() =>
+            this.acceptTerms
+              ? void this.handleAndroidGoogle()
+              : this.nudgeTerms()}
+        >
+          <span style="font-weight:700">G</span>
+          ${this.googleBusy
+            ? L("Входим…", "Signing in…")
+            : L("Продолжить с Google", "Continue with Google")}
+        </button>`;
+    }
+    return html`${divider}
+      <div
+        class="g-signin-slot"
+        style="display:flex;justify-content:center;min-height:44px"
+      ></div>`;
+  }
+
+  updated(): void {
+    if (
+      this.view === "delete" &&
+      this.profile &&
+      !this.delState &&
+      !this.delLoading &&
+      !this.delLoadFailed
+    ) {
+      void this.loadDeletionState();
+    }
+    const slot = this.querySelector<HTMLElement>(".g-signin-slot");
+    if (slot && !slot.dataset.mounted) {
+      slot.dataset.mounted = "1";
+      void mountGoogleButton(
+        slot,
+        (c) => void this.handleGoogleCredential(c),
+        getCurrentLang(),
+      );
+    }
+  }
+
+  // terron 14.10: вход через Apple — только в iOS-апке с плагином TerronAuth
+  // (на сайте нет Services ID). Как у Google: кнопка ведёт ко входу только
+  // после согласия с условиями, иначе подсказка.
+  private appleBusy = false;
+  private renderApple(): TemplateResult | string {
+    const w = window as unknown as { Capacitor?: { Plugins?: { TerronAuth?: unknown } } };
+    if (!w.Capacitor?.Plugins?.TerronAuth) return "";
+    return html`<button
+      class="t-btn"
+      style="width:100%;margin-top:10px;display:flex;align-items:center;justify-content:center;gap:10px;background:#000;color:#fff;border-color:#000"
+      ?disabled=${this.appleBusy}
+      @click=${() =>
+        this.acceptTerms
+          ? void this.handleApple()
+          : this.nudgeTerms()}
+    >
+      <svg width="16" height="19" viewBox="0 0 814 1000" fill="currentColor" aria-hidden="true">
+        <path d="M788 341c-6 4-108 62-108 190 0 148 130 200 134 202-1 3-21 72-69 142-43 62-88 124-156 124s-86-40-164-40c-77 0-104 41-166 41s-106-58-156-128C46 790 0 664 0 545c0-191 124-292 246-292 65 0 119 43 160 43 39 0 100-45 174-45 28 0 129 2 196 98zM554 159c31-37 53-88 53-139 0-7-1-14-2-20-50 2-110 34-146 76-28 32-55 83-55 135 0 8 1 16 2 18 3 1 9 2 14 2 45 0 102-30 134-72z"/>
+      </svg>
+      ${this.appleBusy ? L("Входим…", "Signing in…") : L("Вход с Apple", "Sign in with Apple")}
+    </button>`;
+  }
+
+  private async handleApple(): Promise<void> {
+    const w = window as unknown as {
+      Capacitor?: {
+        Plugins?: {
+          TerronAuth?: {
+            appleSignIn(): Promise<{ status: string; identityToken?: string; error?: string }>;
+          };
+        };
+      };
+    };
+    const p = w.Capacitor?.Plugins?.TerronAuth;
+    if (!p) return;
+    this.appleBusy = true;
+    this.requestUpdate();
+    try {
+      const r = await p.appleSignIn();
+      if (r.status === "canceled") return;
+      if (r.status !== "ok" || !r.identityToken) {
+        toast(L("Не удалось войти через Apple.", "Apple sign-in failed."), "error");
+        return;
+      }
+      const res = await loginWithApple(r.identityToken);
+      if (res === "ok") {
+        toast(translateText("account_modal.logged_in"), "success");
+        void import("./SoftNavigate").then(({ softReload }) => softReload());
+      } else if (res === "linked") {
+        toast(L("Apple привязан к аккаунту.", "Apple linked to your account."), "success");
+      } else if (res === "elsewhere") {
+        toast(
+          L("Этот Apple ID уже привязан к другому аккаунту.", "This Apple ID is linked to another account."),
+          "error",
+        );
+      } else {
+        toast(L("Не удалось войти через Apple.", "Apple sign-in failed."), "error");
+      }
+    } finally {
+      this.appleBusy = false;
+      this.requestUpdate();
+    }
+  }
+
+  private async handleAndroidGoogle(): Promise<void> {
+    this.googleBusy = true;
+    try {
+      const token = await androidGoogleIdToken();
+      if (token) await this.handleGoogleCredential(token);
+    } finally {
+      this.googleBusy = false;
+    }
+  }
+
+  private async handleGoogleCredential(credential: string): Promise<void> {
+    this.googleBusy = true;
+    const r = await loginWithGoogle(credential);
+    this.googleBusy = false;
+    if (r === "ok") {
+      toast(translateText("account_modal.logged_in"), "success");
+      void import("./SoftNavigate").then(({ softReload }) => softReload());
+    } else if (r === "linked") {
+      toast(L("Google привязан к аккаунту.", "Google linked to your account."), "success");
+    } else if (r === "elsewhere") {
+      toast(
+        L(
+          "Этот Google уже привязан к другому аккаунту.",
+          "This Google account is linked to another account.",
+        ),
+        "error",
+      );
+    } else {
+      toast(L("Не удалось войти через Google.", "Google sign-in failed."), "error");
+    }
   }
 
   // Шаг 1 — ввод почты. Отправляем письмо (код + ссылка), затем шаг 2.
@@ -984,12 +1477,23 @@ export class AccountSettings extends LitElement {
     if (url) window.open(url, "_blank", "noopener");
   }
 
+  /** Мигнуть блоком согласия и подвинуть его в зону видимости (вместо немого отказа). */
+  private nudgeTerms(): void {
+    // Перезапуск анимации: класс снимается на одном кадре и ставится на следующем.
+    this.termsNudge = this.termsNudge % 2 === 1 ? this.termsNudge + 1 : this.termsNudge;
+    requestAnimationFrame(() => {
+      this.termsNudge += 1;
+      (this.querySelector("[data-terms-row]") as HTMLElement | null)?.scrollIntoView({
+        block: "center",
+        behavior: "smooth",
+      });
+    });
+    toast(L("Сначала отметь согласие с условиями.", "Please accept the terms first."), "info");
+  }
+
   private async handleSubmit(): Promise<void> {
     if (!this.acceptTerms) {
-      toast(
-        L("Отметьте согласие с условиями.", "Please accept the terms first."),
-        "error",
-      );
+      this.nudgeTerms();
       return;
     }
     const email = this.email.trim();
@@ -1063,4 +1567,17 @@ export class AccountSettings extends LitElement {
       this.loading = false;
     }
   }
+}
+
+/** Ник игры, равный прежнему имени аккаунта, заменить на новое имя. */
+export function syncGameNickAfterRename(
+  oldName: string | null | undefined,
+  newName: string,
+): void {
+  const input = document.querySelector("username-input") as UsernameInput | null;
+  const current = (input?.getUsername() ?? "").trim();
+  const prev = (oldName ?? "").trim();
+  if (!input || !newName.trim()) return;
+  if (current && prev && current !== prev) return; // свой ник — не трогаем
+  input.setUsername(newName.trim());
 }

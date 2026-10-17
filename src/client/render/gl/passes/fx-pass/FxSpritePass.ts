@@ -22,7 +22,7 @@ import {
 import { DynamicInstanceBuffer } from "../../DynamicBuffer";
 import type { RenderSettings } from "../../RenderSettings";
 import { loadAtlasImage, reportAtlasFailure } from "../../utils/AtlasImage";
-import { createProgram, shaderSrc } from "../../utils/GlUtils";
+import { createProgramWithFallback, shaderSrc } from "../../utils/GlUtils";
 
 import fxAtlasMeta from "resources/atlases/fx-atlas-meta.json";
 import { assetUrl } from "src/core/AssetUrls";
@@ -197,6 +197,14 @@ export function fxSpriteProgramSources(): [string, string] {
   return [shaderSrc(spriteVertSrc, { FX_TYPE_COUNT }), spriteFragSrc];
 }
 
+/** terron 04.10: запасной вариант для Adreno (см. sprite.vert.glsl, FX_SAFE). */
+export function fxSpriteSafeProgramSources(): [string, string] {
+  return [
+    shaderSrc(spriteVertSrc, { FX_TYPE_COUNT, FX_SAFE: 1 }),
+    shaderSrc(spriteFragSrc, { FX_SAFE: 1 }),
+  ];
+}
+
 export class FxSpritePass {
   private gl: WebGL2RenderingContext;
   private mapW: number;
@@ -225,7 +233,12 @@ export class FxSpritePass {
     this.mapW = header.mapWidth;
     this.settings = settings;
 
-    this.program = createProgram(gl, ...fxSpriteProgramSources());
+    this.program = createProgramWithFallback(
+      gl,
+      "fx-sprite",
+      fxSpriteProgramSources(),
+      fxSpriteSafeProgramSources(),
+    );
     this.uCamera = gl.getUniformLocation(this.program, "uCamera")!;
     this.uFxUV = gl.getUniformLocation(this.program, "uFxUV")!;
     this.uFxWorld = gl.getUniformLocation(this.program, "uFxWorld")!;

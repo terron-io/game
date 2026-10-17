@@ -111,16 +111,9 @@ const droneIcon = assetUrl("images/DroneIconWhite.svg");
 // terron: золото в ленте — та же иконка, что у параметра золота (ControlPanel/
 // лидерборд используют GoldCoinIcon.svg).
 const goldCoinIcon = assetUrl("images/GoldCoinIcon.svg");
-// terron: нюк/альянс в тогглах — РОДНЫЕ игровые иконки (узнаваемы из меню):
-// NukeIconRed = знак радиации (красный трилистник), AllianceIconBlack — чёрный
-// для светлого чипа.
-const nukeRedIcon = assetUrl("images/NukeIconRed.svg");
-const allianceBlackIcon = assetUrl("images/AllianceIconBlack.svg");
-const CHIP_IMG_ICONS: Record<string, string> = {
-  gold: goldCoinIcon,
-  nuke: nukeRedIcon,
-  alliance: allianceBlackIcon,
-};
+// terron 14.10: иконки вкладок ленты — ОДИН набор (UiIcon, Tabler outline),
+// картинки-исключения (монета/красный трилистник/чёрный альянс) убраны: три
+// разных стиля в одном ряду читались как разнобой (ТЗ владельца 13.10).
 // terron: кровавый алмаз (ПТС) — награда за победу в золотом матче. Иконку
 // показываем везде, где упоминаются алмазы (решение владельца 28.07).
 const goldenGem = () =>
@@ -188,11 +181,26 @@ function messageIcon(type: MessageType, message: string): string | undefined {
   return undefined;
 }
 
+import {
+  CHANNEL_ICONS,
+  CHANNEL_NAME_MAX,
+  channelLabel,
+  channelShows,
+  defaultChannels,
+  FEED_CATEGORIES,
+  type FeedChannel,
+  MAX_CHANNELS,
+  newChannel,
+  parseChannels,
+} from "../../FeedChannels";
 import { localizeAIName } from "../../LocalizeNames";
 import { PlaySoundEffectEvent } from "../../sound/Sounds";
 import { UIState } from "../../UIState";
+import { SIM_CHAT_EVENT } from "../../SimChat";
 import {
+  getCurrentLang,
   getMessageTypeClasses,
+  isDevSite,
   L,
   renderNumber,
   renderTroops,
@@ -263,18 +271,7 @@ const NUKE_INBOUND_TYPES: ReadonlySet<MessageType> = new Set([
   MessageType.SUICIDE_DRONE_INBOUND,
 ]);
 
-// Тоглы категорий: [категория, иконка, имя_ru, имя_en (для подсказки)]. Порядок = порядок чипов.
-const CATEGORY_LABELS: ReadonlyArray<
-  [MessageCategory, string, string, string]
-> = [
-  // terron: 2-е поле — id UI-иконки (uiIcon), кроме "gold" → картинка-монета
-  // (GoldCoinIcon, как у параметра золота). Эмодзи убраны (разнобой по платформам).
-  [MessageCategory.CHAT, "message", "Чат", "Chat"],
-  [MessageCategory.ATTACK, "swords", "Бой", "Battle"],
-  [MessageCategory.NUKE, "nuke", "Ядерки", "Nukes"],
-  [MessageCategory.ALLIANCE, "alliance", "Союзы", "Alliances"],
-  [MessageCategory.TRADE, "gold", "Золото", "Gold"],
-];
+// terron 14.10: категории и каналы ленты — FeedChannels.ts.
 
 /**
  * terron 29.07: перекладка сообщений между вкладками ленты ПО КЛЮЧУ, а не по
@@ -305,7 +302,9 @@ function feedCategoryOverride(message: string): MessageCategory | undefined {
   return FEED_CATEGORY_OVERRIDE[message];
 }
 
-const HIDDEN_LS_KEY = "terron-feed-hidden";
+const HIDDEN_LS_KEY = "terron-feed-hidden"; // до 14.10: скрытые чипы — читаем для переноса
+const CHANNELS_LS_KEY = "terron-feed-channels";
+const ACTIVE_CHANNEL_LS_KEY = "terron-feed-channel";
 const FEED_CAP = 120;
 const URGENT_TTL = 80; // тиков (~8с) держим флеш
 
@@ -323,7 +322,11 @@ export class EventsDisplay extends LitElement implements Controller {
   private alliancesCheckedAt = new Map<number, Tick>();
 
   @state() private _isVisible: boolean = false;
-  @state() private hiddenCats: Set<MessageCategory> = new Set();
+  // terron 14.10: каналы ленты «как в WoW» (FeedChannels.ts).
+  @state() private channels: FeedChannel[] = [];
+  @state() private activeChannel = "all";
+  @state() private unreadChannels: Set<string> = new Set();
+  @state() private editingChannels = false;
 
   // ── свободный чат (Centrifugo) ВЛИТ в ленту (единое окно) ──
   @state() private draft = "";
@@ -473,12 +476,21 @@ export class EventsDisplay extends LitElement implements Controller {
   constructor() {
     super();
     this.feed = [];
+    let legacy: MessageCategory[] = [];
+    let raw: string | null = null;
+    let active: string | null = null;
     try {
-      const raw = localStorage.getItem(HIDDEN_LS_KEY);
-      if (raw) this.hiddenCats = new Set(JSON.parse(raw) as MessageCategory[]);
+      const old = localStorage.getItem(HIDDEN_LS_KEY);
+      if (old) legacy = JSON.parse(old) as MessageCategory[];
+      raw = localStorage.getItem(CHANNELS_LS_KEY);
+      active = localStorage.getItem(ACTIVE_CHANNEL_LS_KEY);
     } catch {
       /* ignore */
     }
+    this.channels = parseChannels(raw, legacy);
+    this.activeChannel = this.channels.some((c) => c.id === active)
+      ? active!
+      : this.channels[0].id;
   }
 
   createRenderRoot() {
@@ -503,12 +515,34 @@ export class EventsDisplay extends LitElement implements Controller {
       this.onFriendRequestSent,
     );
     window.addEventListener("terron-profile-result", this.onProfileResult);
+    // terron 15.10: симулятор чата лаборатории /ui (только дев) — строки идут
+    // тем же путём, что настоящий чат, но без автора-аккаунта (жаловаться и
+    // блокировать некого: сигнал модерации на вымышленного игрока не уйдёт).
+    if (isDevSite()) window.addEventListener(SIM_CHAT_EVENT, this.onSimChat);
     if (this.chatEnabled) void this.connectChat();
   }
+
+  private simChatSeq = 0;
+  private onSimChat = (e: Event) => {
+    const d = (e as CustomEvent<{ name?: string; text: string }>).detail;
+    if (!d?.text || !this.game) return;
+    let name = d.name;
+    if (!name) {
+      // автор — живой игрок или нация ЭТОГО матча (не я)
+      const me = this.game.myPlayer();
+      const pool = this.game
+        .playerViews()
+        .filter((p) => p.isAlive() && p !== me && p.type() !== PlayerType.Bot);
+      if (pool.length === 0) return;
+      name = pool[(this.simChatSeq++ * 7) % pool.length].displayName();
+    }
+    this.addChatLine(name, d.text);
+  };
 
   disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.onChatKey);
+    window.removeEventListener(SIM_CHAT_EVENT, this.onSimChat);
     window.removeEventListener(
       "terron-open-player-menu",
       this.onOpenPlayerMenuFromTop,
@@ -725,7 +759,24 @@ export class EventsDisplay extends LitElement implements Controller {
   // terron: цвет ника в чате = цвет ТЕРРИТОРИИ игрока, но осветлённый к белому,
   // чтобы читался на тёмном фоне ленты и не сливался («белый с наложением цвета»).
   // cid нет (свой echo) → берём своего игрока. Нет игрока/цвета → дефолт.
+  // terron 14.10 ПАМЯТЬ: лента перерисовывается каждый ход, а цвет ника искался
+  // полным обходом игроков на КАЖДУЮ строку чата. Цвет игрока за матч не
+  // меняется — помним найденный (дефолт не помним: игрок мог ещё не прийти).
+  private readonly nickColorCache = new Map<string, string>();
+
   private nickColorHex(cid?: string, name?: string): string {
+    const key = `${cid ?? ""}|${name ?? ""}`;
+    const cached = this.nickColorCache.get(key);
+    if (cached !== undefined) return cached;
+    const color = this.computeNickColor(cid, name);
+    if (color !== "#e2e8f0") {
+      if (this.nickColorCache.size > 512) this.nickColorCache.clear();
+      this.nickColorCache.set(key, color);
+    }
+    return color;
+  }
+
+  private computeNickColor(cid?: string, name?: string): string {
     const DEFAULT = "#e2e8f0";
     try {
       let player = cid
@@ -1126,25 +1177,40 @@ export class EventsDisplay extends LitElement implements Controller {
 
     // actionable-итемы (запрос/продление союза) истекают по duration; флеш — по TTL.
     const now = this.game.ticks();
-    const feedKept = this.feed.filter((e) => {
-      const inboundGone =
-        e.unitView !== undefined &&
-        URGENT_TYPES.has(e.type) &&
-        !e.unitView.isActive();
-      const expiredAction =
-        e.duration !== undefined && now - e.createdAt >= e.duration;
-      const keep = !inboundGone && !expiredAction;
-      if (!keep && e.onDelete) e.onDelete();
-      return keep;
-    });
+    // terron 14.10: копию ленты делаем, только если что-то реально уходит —
+    // раньше два filter() на каждый ход даже при неизменной ленте.
+    let feedDirty = this.feed.length > FEED_CAP;
+    for (let i = 0; i < this.feed.length && !feedDirty; i++) {
+      const e = this.feed[i];
+      if (
+        (e.unitView !== undefined &&
+          URGENT_TYPES.has(e.type) &&
+          !e.unitView.isActive()) ||
+        (e.duration !== undefined && now - e.createdAt >= e.duration)
+      ) {
+        feedDirty = true;
+      }
+    }
+    const feedKept = !feedDirty
+      ? this.feed
+      : this.feed.filter((e) => {
+          const inboundGone =
+            e.unitView !== undefined &&
+            URGENT_TYPES.has(e.type) &&
+            !e.unitView.isActive();
+          const expiredAction =
+            e.duration !== undefined && now - e.createdAt >= e.duration;
+          const keep = !inboundGone && !expiredAction;
+          if (!keep && e.onDelete) e.onDelete();
+          return keep;
+        });
     const capped =
       feedKept.length > FEED_CAP ? feedKept.slice(-FEED_CAP) : feedKept;
     if (capped.length !== this.feed.length) this.feed = capped;
 
-    const urgentKept = this.urgent.filter(
-      (e) => now - e.createdAt < URGENT_TTL,
-    );
-    if (urgentKept.length !== this.urgent.length) this.urgent = urgentKept;
+    if (this.urgent.some((e) => now - e.createdAt >= URGENT_TTL)) {
+      this.urgent = this.urgent.filter((e) => now - e.createdAt < URGENT_TTL);
+    }
 
     this.requestUpdate();
   }
@@ -1164,7 +1230,10 @@ export class EventsDisplay extends LitElement implements Controller {
       id: this._nextId++,
       category: rest.category ?? getMessageCategory(rest.type),
     };
-    if (!urgentOnly) this.feed = [...this.feed, item];
+    if (!urgentOnly) {
+      this.feed = [...this.feed, item];
+      this.markUnread(item.category);
+    }
     if (URGENT_TYPES.has(item.type)) {
       this.urgent = [...this.urgent, item];
     }
@@ -1391,6 +1460,16 @@ export class EventsDisplay extends LitElement implements Controller {
           ...event.params,
           ...(event.params.name !== undefined
             ? { name: localizeAIName(String(event.params.name)) }
+            : {}),
+          // terron 14.10: имя захваченного племени (поздний вход).
+          ...(event.params.tribe !== undefined
+            ? { tribe: localizeAIName(String(event.params.tribe)) }
+            : {}),
+          // terron 07.10: ключ словаря в параметре («Шпион скопировал
+          // «{unit}»») переводим тут — симуляция языка игрока не знает.
+          ...(typeof event.params.unit === "string" &&
+          event.params.unit.startsWith("unit_type.")
+            ? { unit: translateText(event.params.unit) }
             : {}),
         }
       : {};
@@ -1871,17 +1950,219 @@ export class EventsDisplay extends LitElement implements Controller {
   }
 
   // ── фильтры ───────────────────────────────────────────────────────────────────
-  private toggleCategory(cat: MessageCategory) {
-    const next = new Set(this.hiddenCats);
-    if (next.has(cat)) next.delete(cat);
-    else next.add(cat);
-    this.hiddenCats = next;
+  private feedLang(): "ru" | "en" {
+    return getCurrentLang() === "ru" ? "ru" : "en";
+  }
+
+  private activeCh(): FeedChannel {
+    return (
+      this.channels.find((c) => c.id === this.activeChannel) ?? this.channels[0]
+    );
+  }
+
+  private saveChannels() {
     try {
-      localStorage.setItem(HIDDEN_LS_KEY, JSON.stringify([...next]));
+      localStorage.setItem(CHANNELS_LS_KEY, JSON.stringify(this.channels));
+      localStorage.setItem(ACTIVE_CHANNEL_LS_KEY, this.activeChannel);
     } catch {
       /* ignore */
     }
-    this.requestUpdate();
+  }
+
+  /** Новое сообщение — точка на вкладках, которые его показывают, кроме открытой. */
+  private markUnread(cat: MessageCategory) {
+    let next: Set<string> | null = null;
+    for (const ch of this.channels) {
+      if (ch.id === this.activeChannel || !channelShows(ch, cat)) continue;
+      if (this.unreadChannels.has(ch.id)) continue;
+      next ??= new Set(this.unreadChannels);
+      next.add(ch.id);
+    }
+    if (next) this.unreadChannels = next;
+  }
+
+  private selectChannel(id: string) {
+    this.activeChannel = id;
+    if (this.unreadChannels.has(id)) {
+      const next = new Set(this.unreadChannels);
+      next.delete(id);
+      this.unreadChannels = next;
+    }
+    this.saveChannels();
+    this._shouldScrollToBottom = true;
+  }
+
+  private updateChannel(id: string, patch: Partial<FeedChannel>) {
+    this.channels = this.channels.map((c) =>
+      c.id === id ? { ...c, ...patch } : c,
+    );
+    this.saveChannels();
+  }
+
+  private toggleChannelCat(id: string, cat: MessageCategory) {
+    const ch = this.channels.find((c) => c.id === id);
+    if (!ch) return;
+    const cats = ch.cats.includes(cat)
+      ? ch.cats.filter((c) => c !== cat)
+      : FEED_CATEGORIES.map(([c]) => c).filter(
+          (c) => c === cat || ch.cats.includes(c),
+        );
+    this.updateChannel(id, { cats });
+  }
+
+  private addChannel() {
+    if (this.channels.length >= MAX_CHANNELS) return;
+    const ch = newChannel(this.channels, this.feedLang());
+    this.channels = [...this.channels, ch];
+    this.selectChannel(ch.id);
+  }
+
+  private removeChannel(id: string) {
+    if (this.channels.length <= 1) return;
+    this.channels = this.channels.filter((c) => c.id !== id);
+    if (this.activeChannel === id) this.activeChannel = this.channels[0].id;
+    this.saveChannels();
+  }
+
+  private resetChannels() {
+    this.channels = defaultChannels();
+    this.activeChannel = this.channels[0].id;
+    this.unreadChannels = new Set();
+    this.saveChannels();
+  }
+
+  /** Вкладки каналов + шестерня настройки. `dark` — тёмная мобильная полоса. */
+  private renderChannelTabs(dark: boolean): TemplateResult {
+    return html`<div class="flex flex-wrap items-center gap-1">
+      ${this.channels.map((ch) => {
+        const on = ch.id === this.activeChannel;
+        const unread = !on && this.unreadChannels.has(ch.id);
+        return html`<button
+          class="relative h-7 min-w-7 px-1.5 flex items-center justify-center gap-1 rounded-full cursor-pointer transition-colors text-xs font-semibold
+            ${on
+            ? "bg-gray-200/95 text-gray-900"
+            : dark
+              ? "bg-white/5 text-gray-300"
+              : "bg-gray-700/60 text-gray-100"}"
+          @click=${() => this.selectChannel(ch.id)}
+          title=${channelLabel(ch, this.feedLang())}
+        >
+          ${uiIcon(ch.icon, 16)}
+          ${on
+            ? html`<span class="max-w-[5.5rem] truncate"
+                >${channelLabel(ch, this.feedLang())}</span
+              >`
+            : ""}
+          ${unread
+            ? html`<span
+                class="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400"
+              ></span>`
+            : ""}
+        </button>`;
+      })}
+      <button
+        class="w-7 h-7 flex items-center justify-center rounded-full cursor-pointer ${this
+          .editingChannels
+          ? "bg-gray-200/95 text-gray-900"
+          : dark
+            ? "text-gray-400"
+            : "bg-gray-700/40 text-gray-200"}"
+        @click=${() => (this.editingChannels = !this.editingChannels)}
+        title=${L("Настроить каналы", "Channel settings")}
+      >
+        ${uiIcon("settings", 15)}
+      </button>
+    </div>`;
+  }
+
+  /** Редактор каналов: имя, значок, какие категории идут в канал. */
+  private renderChannelEditor(): TemplateResult | string {
+    if (!this.editingChannels) return "";
+    return html`<div
+      class="pointer-events-auto bg-gray-900/95 text-white rounded-lg border border-white/10 p-2 text-xs flex flex-col gap-2 max-h-[50vh] overflow-y-auto"
+    >
+      <div class="flex items-center justify-between">
+        <span class="font-semibold">${L("Каналы ленты", "Feed channels")}</span>
+        <button
+          class="px-2 py-0.5 rounded bg-gray-700 hover:bg-gray-600"
+          @click=${() => (this.editingChannels = false)}
+        >
+          ${L("Готово", "Done")}
+        </button>
+      </div>
+      ${this.channels.map(
+        (ch) =>
+          html`<div class="flex flex-col gap-1 border-t border-white/10 pt-1.5">
+            <div class="flex items-center gap-1">
+              <input
+                class="flex-1 min-w-0 bg-gray-800 border border-gray-600 rounded px-1.5 py-0.5 text-white"
+                style="font-size:14px"
+                maxlength=${CHANNEL_NAME_MAX}
+                .value=${channelLabel(ch, this.feedLang())}
+                @change=${(e: Event) => {
+                  const v = (e.target as HTMLInputElement).value.trim();
+                  this.updateChannel(ch.id, { name: v });
+                }}
+              />
+              ${this.channels.length > 1
+                ? html`<button
+                    class="w-6 h-6 flex items-center justify-center rounded hover:bg-red-700/60 text-gray-300"
+                    title=${L("Удалить канал", "Delete channel")}
+                    @click=${() => this.removeChannel(ch.id)}
+                  >
+                    ${uiIcon("x", 14)}
+                  </button>`
+                : ""}
+            </div>
+            <div class="flex flex-wrap gap-1">
+              ${FEED_CATEGORIES.map(([cat, icon, ru, en]) => {
+                const on = ch.cats.includes(cat);
+                return html`<button
+                  class="h-6 px-1.5 flex items-center gap-1 rounded ${on
+                    ? "bg-blue-600 text-white"
+                    : "bg-gray-700/70 text-gray-400"}"
+                  @click=${() => this.toggleChannelCat(ch.id, cat)}
+                >
+                  ${uiIcon(icon, 13)}<span
+                    >${this.feedLang() === "ru" ? ru : en}</span
+                  >
+                </button>`;
+              })}
+            </div>
+            <div class="flex flex-wrap gap-0.5">
+              ${CHANNEL_ICONS.map(
+                (ic) =>
+                  html`<button
+                    class="w-6 h-6 flex items-center justify-center rounded ${ch.icon ===
+                    ic
+                      ? "bg-gray-200 text-gray-900"
+                      : "text-gray-400 hover:bg-gray-700"}"
+                    @click=${() => this.updateChannel(ch.id, { icon: ic })}
+                  >
+                    ${uiIcon(ic, 14)}
+                  </button>`,
+              )}
+            </div>
+          </div>`,
+      )}
+      <div class="flex gap-1 border-t border-white/10 pt-1.5">
+        ${this.channels.length < MAX_CHANNELS
+          ? html`<button
+              class="px-2 py-1 rounded bg-gray-700 hover:bg-gray-600"
+              @click=${() => this.addChannel()}
+            >
+              + ${L("Канал", "Channel")}
+            </button>`
+          : ""}
+        <div class="flex-1"></div>
+        <button
+          class="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300"
+          @click=${() => this.resetChannels()}
+        >
+          ${L("Сбросить", "Reset")}
+        </button>
+      </div>
+    </div>`;
   }
 
   private getEventDescription(
@@ -1890,10 +2171,22 @@ export class EventsDisplay extends LitElement implements Controller {
     // TemplateResult (наши сообщения с иконками) рендерим напрямую; строки с
     // unsafeDescription — через строгий onlyImages (чат/эмодзи юзера).
     if (typeof e.description !== "string") return e.description;
-    return e.unsafeDescription
-      ? unsafeHTML(onlyImages(e.description))
-      : e.description;
+    if (!e.unsafeDescription) return e.description;
+    // terron 14.10 ПАМЯТЬ: DOMPurify строит документ на КАЖДЫЙ вызов, а лента
+    // перерисовывается каждый ход (до 120 строк). Чистим строку один раз на
+    // событие; та же строка в unsafeHTML ещё и не перепарсивается Lit'ом.
+    let c = this.sanitizedDesc.get(e);
+    if (c === undefined || c.src !== e.description) {
+      c = { src: e.description, out: onlyImages(e.description) };
+      this.sanitizedDesc.set(e, c);
+    }
+    return unsafeHTML(c.out);
   }
+
+  private readonly sanitizedDesc = new WeakMap<
+    FeedItem,
+    { src: string; out: string }
+  >();
 
   // terron: меню игрока — открывается тапом по нику в чате. Ник + ресурсы
   // (если игрок жив в матче) + действия: упомянуть / мут / жалоба. Кнопки модер.
@@ -2466,9 +2759,8 @@ export class EventsDisplay extends LitElement implements Controller {
   render() {
     if (!this.active || !this._isVisible) return html``;
 
-    const visibleFeed = this.feed.filter(
-      (e) => !this.hiddenCats.has(e.category),
-    );
+    const ch = this.activeCh();
+    const visibleFeed = this.feed.filter((e) => channelShows(ch, e.category));
     const nukeAlerts = this.urgent.filter((e) =>
       NUKE_INBOUND_TYPES.has(e.type),
     );
@@ -2554,29 +2846,11 @@ export class EventsDisplay extends LitElement implements Controller {
                 </button>
               </div>`
             : ""}
+          ${this.renderChannelEditor()}
           <div
             class="flex items-center gap-3 px-2.5 py-2 border-t border-white/10"
           >
-            <div class="flex gap-3">
-              ${CATEGORY_LABELS.map(([cat, icon, ru, en]) => {
-                const off = this.hiddenCats.has(cat);
-                return html`<button
-                  class="w-7 h-7 flex items-center justify-center rounded-full ${off
-                    ? "opacity-30 grayscale"
-                    : ""}"
-                  @click=${() => this.toggleCategory(cat)}
-                  title=${L(ru, en)}
-                >
-                  ${CHIP_IMG_ICONS[icon]
-                    ? html`<img
-                        src=${CHIP_IMG_ICONS[icon]}
-                        alt=""
-                        style="width:17px;height:17px;display:block;object-fit:contain"
-                      />`
-                    : uiIcon(icon, 17)}
-                </button>`;
-              })}
-            </div>
+            ${this.renderChannelTabs(true)}
             <div class="flex-1"></div>
             <button
               class="text-white/90 text-sm font-medium"
@@ -2616,34 +2890,12 @@ export class EventsDisplay extends LitElement implements Controller {
         -->
 
         <!-- окно предателя (таймер + пояснение) -->
-        ${this.renderBetrayalBox()}
+        ${this.renderBetrayalBox()} ${this.renderChannelEditor()}
 
         <!-- ряд: иконки категорий слева; на мобиле справа «Написать» + «✕» (как OpenFront),
              на десктопе — drag-ручка высоты ленты -->
         <div class="flex items-center gap-1">
-          <div class="flex flex-wrap gap-1">
-            ${CATEGORY_LABELS.map(([cat, icon, ru, en]) => {
-              const off = this.hiddenCats.has(cat);
-              return html`<button
-                class="w-7 h-7 flex items-center justify-center rounded-full cursor-pointer transition-all
-                  ${off
-                  ? "bg-gray-700/50 opacity-40 grayscale text-gray-100"
-                  : "bg-gray-200/90 text-gray-800"}"
-                @click=${() => this.toggleCategory(cat)}
-                title="${L(ru, en)} — ${off
-                  ? L("показать", "show")
-                  : L("скрыть", "hide")}"
-              >
-                ${CHIP_IMG_ICONS[icon]
-                  ? html`<img
-                      src=${CHIP_IMG_ICONS[icon]}
-                      alt=""
-                      style="width:17px;height:17px;display:block;object-fit:contain"
-                    />`
-                  : uiIcon(icon, 17)}
-              </button>`;
-            })}
-          </div>
+          ${this.renderChannelTabs(false)}
           <!-- terron: кнопка-фотик (снимок карты без интерфейса) — справа от
                иконок категорий, только на десктопе (на мобиле — «Написать»/«✕»). -->
           ${!mobile

@@ -2,6 +2,7 @@ import { assetUrl } from "../core/AssetUrls";
 import {
   CAST_SLOT_REPLACEMENTS,
   CAST_UNLOCKED_BY,
+  CHARGE_HOST_ULTS,
   UltCastDef,
   UnitType,
 } from "../core/game/Game";
@@ -106,8 +107,18 @@ export function buttonFor(
 export function ultSlotUnitType(
   fixed: UnitType | null,
   hqBuilt: (t: UnitType) => boolean,
+  // terron 07.10: ПРОМЫШЛЕННЫЙ ШПИОНАЖ — украденный заряд встаёт в слот ВМЕСТО
+  // «Шпиона» (решение владельца: никаких лишних кнопок, «А → Б → А»): украл —
+  // в слоте чужая активка, применил — снова «Шпион». Первый каст списка —
+  // слотовый каст той ульты (у Терраформинга «Затопление»).
+  stolen: readonly UnitType[] = [],
 ): UnitType | null {
   if (fixed === null) return null;
+  // terron 07.10: ЛЕНД-ЛИЗ — тот же заряд, только поставку кладёт сама ульта
+  // (своей активки у неё нет: без заряда в слоте стоит штаб). LENDLEASE.md
+  if (CHARGE_HOST_ULTS.has(fixed) && stolen.length > 0 && hqBuilt(fixed)) {
+    return stolen[0];
+  }
   for (const [cast, unlock] of Object.entries(CAST_UNLOCKED_BY)) {
     if (unlock?.building !== fixed) continue;
     return hqBuilt(fixed) ? (cast as UnitType) : fixed;

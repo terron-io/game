@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- terron 07.10: Рой — три дрона клином (как колонка 40 icon-atlas) -->
+  <g fill="#fff">
+    <polygon points="32,2.25 43.25,27.25 32,21 20.75,27.25"/>
+    <polygon points="15,31 24,51 15,46 6,51"/>
+    <polygon points="49,31 58,51 49,46 40,51"/>
+  </g>
+</svg>

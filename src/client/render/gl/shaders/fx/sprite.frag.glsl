@@ -4,7 +4,11 @@ precision highp float;
 uniform sampler2D uAtlas;
 
 in vec2  vAtlasUV;
+#ifdef FX_SAFE
+in float vAlpha;
+#else
 flat in float vAlpha;
+#endif
 
 out vec4 fragColor;
 

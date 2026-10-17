@@ -5,6 +5,11 @@ import {
 import { AStarWaterHierarchical } from "../pathfinding/algorithms/AStar.WaterHierarchical";
 import { PathFinder } from "../pathfinding/types";
 import { GameMap, TileRef } from "./GameMap";
+import { neighborsInto } from "./TileScratch";
+
+// Буферы соседей getWaterComponent (два уровня обхода).
+const WC_NB1 = new Int32Array(4);
+const WC_NB2 = new Int32Array(4);
 
 const WATER_GRAPH_REBUILD_INTERVAL = 20;
 
@@ -174,16 +179,23 @@ export class WaterManager {
       return this._miniWaterGraph.getComponentId(miniTile);
     }
 
+    // terron 14.10 ПАМЯТЬ: соседи в буферы, без массива на каждый вызов (зовётся
+    // на каждого кандидата в поиске берега — ~2 % мусора симуляции). Порядок
+    // тот же, что у miniMap.neighbors(): верх, низ, лево, право.
     // Shore tile: find water neighbor (expand search for minimap resolution loss)
-    for (const n of this.miniMap.neighbors(miniTile)) {
+    const k1 = neighborsInto(this.miniMap, miniTile, WC_NB1);
+    for (let i = 0; i < k1; i++) {
+      const n = WC_NB1[i];
       if (this.miniMap.isWater(n)) {
         return this._miniWaterGraph.getComponentId(n);
       }
     }
 
     // Extended search: check 2-hop neighbors for narrow straits
-    for (const n of this.miniMap.neighbors(miniTile)) {
-      for (const n2 of this.miniMap.neighbors(n)) {
+    for (let i = 0; i < k1; i++) {
+      const k2 = neighborsInto(this.miniMap, WC_NB1[i], WC_NB2);
+      for (let j = 0; j < k2; j++) {
+        const n2 = WC_NB2[j];
         if (this.miniMap.isWater(n2)) {
           return this._miniWaterGraph.getComponentId(n2);
         }

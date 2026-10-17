@@ -22,6 +22,7 @@ export class SpawnTimerExecution implements Execution {
     return effectiveSpawnPhaseTurns(
       this.mg.config().numSpawnPhaseTurns(),
       humans,
+      this.mg.config().gameConfig(),
     );
   }
 

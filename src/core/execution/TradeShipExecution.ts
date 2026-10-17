@@ -57,7 +57,7 @@ export class TradeShipExecution implements Execution {
     const stagger =
       TradeShipExecution._staggerCounter++ % WaterPathFinder.STAGGER_SPREAD;
     // terron: ПИРАТСТВО — владелец нужен, чтобы обходить чужие зоны блокады.
-    this.pathFinder = new WaterPathFinder(mg, stagger, this.origOwner);
+    this.pathFinder = new WaterPathFinder(mg, stagger, this.origOwner, true);
   }
 
   tick(ticks: number): void {
@@ -353,9 +353,16 @@ export class TradeShipExecution implements Execution {
       // КАЖДОГО КОНЦА рейса свой (вышка↔порт: вышке ×5, порту обычное).
       const mult = (hub: Unit): bigint =>
         hub.type() === UnitType.OilRig ? TERRON_OILRIG_TRADE_MULT : 1n;
-      const srcGold = gold * mult(this.srcPort);
-      const dstGold = gold * mult(this._dstPort);
       const sameOwner = this.srcPort.owner() === this._dstPort.owner();
+      // terron 07.10: «Изгой» (Ленд-лиз) получает за торговлю с ДРУГИМИ меньше.
+      const srcGold = sameOwner
+        ? gold * mult(this.srcPort)
+        : this.srcPort
+            .owner()
+            .tradeIncomeAfterSanctions(gold * mult(this.srcPort));
+      const dstGold = this._dstPort
+        .owner()
+        .tradeIncomeAfterSanctions(gold * mult(this._dstPort));
       this.srcPort.owner().addGold(srcGold, this.srcPort.tile());
       // Record stats
       this.mg

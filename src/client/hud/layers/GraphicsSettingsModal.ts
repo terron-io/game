@@ -6,11 +6,12 @@ import { assetUrl } from "../../../core/AssetUrls";
 import { EventBus } from "../../../core/EventBus";
 import { UserSettings } from "../../../core/game/UserSettings";
 import { Controller } from "../../Controller";
-import { translateText } from "../../Utils";
+import { L, translateText } from "../../Utils";
+import { TSM_STYLE, tsmSliderRow, tsmToggleRow } from "../SettingsUi";
+import { ShowSettingsModalEvent } from "./SettingsModal";
 import type { GraphicsOverrides } from "../../render/gl";
 import renderDefaults from "../../render/gl/render-settings.json";
 
-const settingsIcon = assetUrl("images/SettingIconWhite.svg");
 
 const NAME_SCALE_MIN = 0.2;
 const NAME_SCALE_MAX = 1.5;
@@ -277,6 +278,24 @@ export class GraphicsSettingsModal extends LitElement implements Controller {
     this.requestUpdate();
   }
 
+  /**
+   * terron 16.10 (владелец: «и где здесь кнопка назад»): окно графики
+   * открывается из настроек — назад возвращает на их вкладку «Графика»,
+   * пауза матча не снимается.
+   */
+  private onBack() {
+    this.isVisible = false;
+    this.requestUpdate();
+    this.eventBus.emit(
+      new ShowSettingsModalEvent(
+        true,
+        this.shouldPause,
+        this.wasPausedWhenOpened,
+        "graphics",
+      ),
+    );
+  }
+
   render() {
     if (!this.isVisible) return null;
 
@@ -290,281 +309,125 @@ export class GraphicsSettingsModal extends LitElement implements Controller {
     const railDrawDistance = RAIL_ZOOM_MAX - this.currentRailMinZoom();
 
     return html`
+      ${TSM_STYLE}
       <div
-        class="modal-overlay fixed inset-0 bg-black/60 backdrop-blur-xs z-2000 flex items-center justify-center p-4"
+        class="modal-overlay tsm-overlay tsm-root"
         @contextmenu=${(e: Event) => e.preventDefault()}
       >
-        <div
-          class="bg-slate-800 border border-slate-600 rounded-lg max-w-md w-full max-h-[80vh] overflow-y-auto"
-        >
-          <div
-            class="flex items-center justify-between p-4 border-b border-slate-600"
-          >
-            <div class="flex items-center gap-2">
-              <img
-                src=${settingsIcon}
-                alt="graphicsSettings"
-                width="24"
-                height="24"
-                class="align-middle"
-              />
-              <h2 class="text-xl font-semibold text-white">
-                ${translateText("graphics_setting.title")}
-              </h2>
+        <div class="tsm-panel">
+          <div class="tsm-head">
+            <div class="tsm-title">
+              <button class="tsm-back" @click=${() => this.onBack()}>
+                ‹ ${L("Назад", "Back")}
+              </button>
+              ${translateText("graphics_setting.title")}
             </div>
             <button
-              class="text-slate-400 hover:text-white text-2xl font-bold leading-none"
-              @click=${this.closeModal}
+              class="tsm-close"
+              aria-label=${L("Закрыть", "Close")}
+              @click=${() => this.closeModal()}
             >
               ×
             </button>
           </div>
-
-          <div class="p-4 flex flex-col gap-3">
-            <div
-              class="px-3 py-1 text-xs font-semibold text-slate-400 uppercase tracking-wider"
-            >
+          <div class="tsm-body" style="border-top:1px solid #3c4630">
+            <div class="tsm-sec">
               ${translateText("graphics_setting.section_name_labels")}
             </div>
-
-            <div
-              class="flex gap-3 items-center w-full text-left p-3 hover:bg-slate-700 rounded-sm text-white transition-colors"
-            >
-              <div class="flex-1">
-                <div class="font-medium">
-                  ${translateText("graphics_setting.name_scale_label")}
-                </div>
-                <input
-                  type="range"
-                  min=${NAME_SCALE_MIN}
-                  max=${NAME_SCALE_MAX}
-                  step=${NAME_SCALE_STEP}
-                  .value=${String(nameScale)}
-                  @input=${this.onNameScaleChange}
-                  class="w-full border border-slate-500 rounded-lg"
-                />
-              </div>
-              <div class="text-sm text-slate-400 w-12 text-right">
-                ${nameScale.toFixed(2)}
-              </div>
-            </div>
-
-            <div
-              class="flex gap-3 items-center w-full text-left p-3 hover:bg-slate-700 rounded-sm text-white transition-colors"
-            >
-              <div class="flex-1">
-                <div class="font-medium">
-                  ${translateText("graphics_setting.name_cull_label")}
-                </div>
-                <div class="text-sm text-slate-400">
-                  ${translateText("graphics_setting.name_cull_desc")}
-                </div>
-                <input
-                  type="range"
-                  min=${NAME_CULL_MIN}
-                  max=${NAME_CULL_MAX}
-                  step=${NAME_CULL_STEP}
-                  .value=${String(nameCull)}
-                  @input=${this.onNameCullChange}
-                  class="w-full border border-slate-500 rounded-lg"
-                />
-              </div>
-              <div class="text-sm text-slate-400 w-12 text-right">
-                ${nameCull.toFixed(3)}
-              </div>
-            </div>
-
-            <button
-              class="flex gap-3 items-center w-full text-left p-3 hover:bg-slate-700 rounded-sm text-white transition-colors"
-              @click=${this.onToggleNamesColored}
-            >
-              <div class="flex-1">
-                <div class="font-medium">
-                  ${translateText("graphics_setting.colored_names_label")}
-                </div>
-                <div class="text-sm text-slate-400">
-                  ${translateText("graphics_setting.colored_names_desc")}
-                </div>
-              </div>
-              <div class="text-sm text-slate-400">
-                ${namesColored
-                  ? translateText("graphics_setting.colored")
-                  : translateText("graphics_setting.black")}
-              </div>
-            </button>
-
-            <div
-              class="px-3 py-1 text-xs font-semibold text-slate-400 uppercase tracking-wider mt-2"
-            >
+            ${tsmSliderRow(
+              translateText("graphics_setting.name_scale_label"),
+              "",
+              NAME_SCALE_MIN,
+              NAME_SCALE_MAX,
+              NAME_SCALE_STEP,
+              nameScale,
+              nameScale.toFixed(2),
+              (e) => this.onNameScaleChange(e),
+            )}
+            ${tsmSliderRow(
+              translateText("graphics_setting.name_cull_label"),
+              translateText("graphics_setting.name_cull_desc"),
+              NAME_CULL_MIN,
+              NAME_CULL_MAX,
+              NAME_CULL_STEP,
+              nameCull,
+              nameCull.toFixed(3),
+              (e) => this.onNameCullChange(e),
+            )}
+            ${tsmToggleRow(
+              null,
+              translateText("graphics_setting.colored_names_label"),
+              translateText("graphics_setting.colored_names_desc"),
+              namesColored,
+              () => this.onToggleNamesColored(),
+            )}
+            <div class="tsm-sec">
               ${translateText("graphics_setting.section_structure_icons")}
             </div>
-
-            <button
-              class="flex gap-3 items-center w-full text-left p-3 hover:bg-slate-700 rounded-sm text-white transition-colors"
-              @click=${this.onToggleClassicIcons}
-            >
-              <div class="flex-1">
-                <div class="font-medium">
-                  ${translateText("graphics_setting.classic_icons_label")}
-                </div>
-                <div class="text-sm text-slate-400">
-                  ${translateText("graphics_setting.classic_icons_desc")}
-                </div>
-              </div>
-              <div class="text-sm text-slate-400">
-                ${classicIcons
-                  ? translateText("user_setting.on")
-                  : translateText("user_setting.off")}
-              </div>
-            </button>
-
-            <div
-              class="px-3 py-1 text-xs font-semibold text-slate-400 uppercase tracking-wider mt-2"
-            >
+            ${tsmToggleRow(
+              null,
+              translateText("graphics_setting.classic_icons_label"),
+              translateText("graphics_setting.classic_icons_desc"),
+              classicIcons,
+              () => this.onToggleClassicIcons(),
+            )}
+            <div class="tsm-sec">
               ${translateText("graphics_setting.section_map")}
             </div>
-
-            <div
-              class="flex gap-3 items-center w-full text-left p-3 hover:bg-slate-700 rounded-sm text-white transition-colors"
-            >
-              <div class="flex-1">
-                <div class="font-medium">
-                  ${translateText("graphics_setting.highlight_fill_label")}
-                </div>
-                <div class="text-sm text-slate-400">
-                  ${translateText("graphics_setting.highlight_fill_desc")}
-                </div>
-                <input
-                  type="range"
-                  min=${HIGHLIGHT_FILL_MIN}
-                  max=${HIGHLIGHT_FILL_MAX}
-                  step=${HIGHLIGHT_FILL_STEP}
-                  .value=${String(highlightFill)}
-                  @input=${this.onHighlightFillChange}
-                  class="w-full border border-slate-500 rounded-lg"
-                />
-              </div>
-              <div class="text-sm text-slate-400 w-12 text-right">
-                ${highlightFill.toFixed(2)}
-              </div>
-            </div>
-
-            <div
-              class="flex gap-3 items-center w-full text-left p-3 hover:bg-slate-700 rounded-sm text-white transition-colors"
-            >
-              <div class="flex-1">
-                <div class="font-medium">
-                  ${translateText("graphics_setting.highlight_brighten_label")}
-                </div>
-                <div class="text-sm text-slate-400">
-                  ${translateText("graphics_setting.highlight_brighten_desc")}
-                </div>
-                <input
-                  type="range"
-                  min=${HIGHLIGHT_BRIGHTEN_MIN}
-                  max=${HIGHLIGHT_BRIGHTEN_MAX}
-                  step=${HIGHLIGHT_BRIGHTEN_STEP}
-                  .value=${String(highlightBrighten)}
-                  @input=${this.onHighlightBrightenChange}
-                  class="w-full border border-slate-500 rounded-lg"
-                />
-              </div>
-              <div class="text-sm text-slate-400 w-12 text-right">
-                ${highlightBrighten.toFixed(2)}
-              </div>
-            </div>
-
-            <div
-              class="flex gap-3 items-center w-full text-left p-3 hover:bg-slate-700 rounded-sm text-white transition-colors"
-            >
-              <div class="flex-1">
-                <div class="font-medium">
-                  ${translateText("graphics_setting.highlight_thicken_label")}
-                </div>
-                <div class="text-sm text-slate-400">
-                  ${translateText("graphics_setting.highlight_thicken_desc")}
-                </div>
-                <input
-                  type="range"
-                  min=${HIGHLIGHT_THICKEN_MIN}
-                  max=${HIGHLIGHT_THICKEN_MAX}
-                  step=${HIGHLIGHT_THICKEN_STEP}
-                  .value=${String(highlightThicken)}
-                  @input=${this.onHighlightThickenChange}
-                  class="w-full border border-slate-500 rounded-lg"
-                />
-              </div>
-              <div class="text-sm text-slate-400 w-12 text-right">
-                ${highlightThicken.toFixed(0)}
-              </div>
-            </div>
-
-            <div
-              class="flex gap-3 items-center w-full text-left p-3 hover:bg-slate-700 rounded-sm text-white transition-colors"
-            >
-              <div class="flex-1">
-                <div class="font-medium">
-                  ${translateText("graphics_setting.rail_distance_label")}
-                </div>
-                <div class="text-sm text-slate-400">
-                  ${translateText("graphics_setting.rail_distance_desc")}
-                </div>
-                <input
-                  type="range"
-                  min=${RAIL_ZOOM_MIN}
-                  max=${RAIL_ZOOM_MAX}
-                  step=${RAIL_ZOOM_STEP}
-                  .value=${String(railDrawDistance)}
-                  @input=${this.onRailDrawDistanceChange}
-                  class="w-full border border-slate-500 rounded-lg"
-                />
-              </div>
-              <div class="text-sm text-slate-400 w-12 text-right">
-                ${railDrawDistance.toFixed(1)}
-              </div>
-            </div>
-
-            <div
-              class="px-3 py-1 text-xs font-semibold text-slate-400 uppercase tracking-wider mt-2"
-            >
+            ${tsmSliderRow(
+              translateText("graphics_setting.highlight_fill_label"),
+              translateText("graphics_setting.highlight_fill_desc"),
+              HIGHLIGHT_FILL_MIN,
+              HIGHLIGHT_FILL_MAX,
+              HIGHLIGHT_FILL_STEP,
+              highlightFill,
+              highlightFill.toFixed(2),
+              (e) => this.onHighlightFillChange(e),
+            )}
+            ${tsmSliderRow(
+              translateText("graphics_setting.highlight_brighten_label"),
+              translateText("graphics_setting.highlight_brighten_desc"),
+              HIGHLIGHT_BRIGHTEN_MIN,
+              HIGHLIGHT_BRIGHTEN_MAX,
+              HIGHLIGHT_BRIGHTEN_STEP,
+              highlightBrighten,
+              highlightBrighten.toFixed(2),
+              (e) => this.onHighlightBrightenChange(e),
+            )}
+            ${tsmSliderRow(
+              translateText("graphics_setting.highlight_thicken_label"),
+              translateText("graphics_setting.highlight_thicken_desc"),
+              HIGHLIGHT_THICKEN_MIN,
+              HIGHLIGHT_THICKEN_MAX,
+              HIGHLIGHT_THICKEN_STEP,
+              highlightThicken,
+              highlightThicken.toFixed(0),
+              (e) => this.onHighlightThickenChange(e),
+            )}
+            ${tsmSliderRow(
+              translateText("graphics_setting.rail_distance_label"),
+              translateText("graphics_setting.rail_distance_desc"),
+              RAIL_ZOOM_MIN,
+              RAIL_ZOOM_MAX,
+              RAIL_ZOOM_STEP,
+              railDrawDistance,
+              railDrawDistance.toFixed(1),
+              (e) => this.onRailDrawDistanceChange(e),
+            )}
+            <div class="tsm-sec">
               ${translateText("graphics_setting.section_effects")}
             </div>
-
-            <button
-              class="flex gap-3 items-center w-full text-left p-3 hover:bg-slate-700 rounded-sm text-white transition-colors"
-              @click=${this.onToggleSpecialEffects}
-            >
-              <div class="flex-1">
-                <div class="font-medium">
-                  ${translateText("user_setting.special_effects_label")}
-                </div>
-                <div class="text-sm text-slate-400">
-                  ${translateText("user_setting.special_effects_desc")}
-                </div>
-              </div>
-              <div class="text-sm text-slate-400">
-                ${this.currentSpecialEffects()
-                  ? translateText("user_setting.on")
-                  : translateText("user_setting.off")}
-              </div>
-            </button>
-
-            <div class="border-t border-slate-600 pt-3 mt-4">
-              <button
-                class="flex gap-3 items-center w-full text-left p-3 hover:bg-slate-700 rounded-sm text-white transition-colors"
-                @click=${this.onResetClick}
-              >
-                <div class="flex-1">
-                  <div class="font-medium">
-                    ${translateText("graphics_setting.reset_label")}
-                  </div>
-                  <div class="text-sm text-slate-400">
-                    ${translateText("graphics_setting.reset_desc")}
-                  </div>
-                </div>
-              </button>
-            </div>
+            ${tsmToggleRow(
+              null,
+              translateText("user_setting.special_effects_label"),
+              translateText("user_setting.special_effects_desc"),
+              this.currentSpecialEffects(),
+              () => this.onToggleSpecialEffects(),
+            )}
           </div>
+          <button class="tsm-exit tsm-reset" @click=${() => this.onResetClick()}>
+            <span>${translateText("graphics_setting.reset_label")}</span>
+          </button>
         </div>
       </div>
     `;

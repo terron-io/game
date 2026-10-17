@@ -47,6 +47,7 @@ import { refreshUltUnlocks, ultLockedForMe } from "../../UltUnlocks";
 import { ultStatLines, unitMeta } from "../../UnitCatalog";
 import { L, renderNumber, translateText } from "../../Utils";
 import { BUILD_DESC_PARAMS } from "../../WikiNumbers";
+import { hiddenBuild } from "../../SiloGate";
 import { cooldownOverlay } from "../CooldownBadge";
 import { tutBlocked, tutHighlighted } from "../tutHighlight";
 const goldCoinIcon = assetUrl("images/GoldCoinIcon.svg");
@@ -80,6 +81,9 @@ export class UnitDisplay extends LitElement implements Controller {
   // terron: ховер по ячейке чузера ульты → МГНОВЕННЫЙ кастомный тултип (нативный
   // title тормозил ~1с). null = ничего не наведено.
   @state() private _hoveredUltCell: UnitType | null = null;
+  // terron 08.10: точка привязки подсказки ячейки — В КООРДИНАТАХ ПАНЕЛИ
+  // чузера (см. renderUltCellTip).
+  private _ultTipAt: { x: number; y: number } | null = null;
   // terron: выравнивание ховер-тултипа (клэмп в экран у краёв панели).
   private _tooltipAlign: "center" | "left" | "right" = "center";
 
@@ -104,7 +108,8 @@ export class UnitDisplay extends LitElement implements Controller {
       // Активировать: тоггл ghost постройки/атаки (как клик по слоту-юниту).
       // Штаб достроен → в слоте его КАСТ (тот же расчёт, что у кнопки).
       const inSlot: UnitType =
-        ultSlotUnitType(chosen, (t) => this.hqBuilt(t)) ?? chosen;
+        ultSlotUnitType(chosen, (t) => this.hqBuilt(t), this.stolen()) ??
+        chosen;
       this.uiState.ghostStructure =
         this.uiState.ghostStructure === inSlot
           ? null
@@ -444,6 +449,50 @@ export class UnitDisplay extends LitElement implements Controller {
     return this.game?.myPlayer()?.hasUltimate(t) ?? false;
   }
 
+  /**
+   * terron 07.10: заряд чужой активки в слоте ульты — украденный «Шпионом»
+   * (SPY.md) или поставка Ленд-лиза (LENDLEASE.md). Спящий заряд (штаб снесён,
+   * игрок «Изгой») в слот не встаёт — там остаётся штаб.
+   */
+  private stolen(): UnitType[] {
+    const me = this.game?.myPlayer();
+    if (!me) return [];
+    return me.stolenCasts().filter((t) => me.chargeCastAvailable(t));
+  }
+
+  /**
+   * terron 07.10: ЛЕНД-ЛИЗ — плашка под слотом: «Изгой N · m:ss» и долг
+   * рассрочки. Без ульты/долга/статуса — ничего.
+   */
+  private renderLendLeaseBadge() {
+    const me = this.game?.myPlayer();
+    if (!me || me.ultimateChoice() !== UnitType.LendLease) return null;
+    const lvl = me.outcastLevel();
+    const debt = me.debtLeft();
+    if (lvl === 0 && debt <= 0) return null;
+    const secs = Math.ceil(me.outcastRemainingTicks() / 10);
+    const mmss = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+    return html`<div
+      class="absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap text-[10px] font-bold leading-none px-1 py-0.5 rounded-sm bg-black/70 pointer-events-none"
+    >
+      ${lvl > 0
+        ? html`<span class="text-red-400"
+            >${translateText("lend_lease.outcast_badge", {
+              level: lvl,
+              time: mmss,
+            })}</span
+          >`
+        : ""}
+      ${debt > 0
+        ? html`<span class="text-amber-300 ${lvl > 0 ? "ml-1" : ""}"
+            >${translateText("lend_lease.debt_badge", {
+              debt: renderNumber(debt),
+            })}</span
+          >`
+        : ""}
+    </div>`;
+  }
+
   /** Штаб этой ульты у меня ДОСТРОЕН (не в стройке). */
   private hqBuilt(t: UnitType): boolean {
     return (
@@ -539,7 +588,8 @@ export class UnitDisplay extends LitElement implements Controller {
       // terron 01.09: расчёт «что в слоте» переехал в UltSlots — его же читает
       // обработчик хоткея, иначе клавиша и кнопка расходятся (см. UltSlots).
       const slotType: UnitType =
-        ultSlotUnitType(current, (t) => this.hqBuilt(t)) ?? current;
+        ultSlotUnitType(current, (t) => this.hqBuilt(t), this.stolen()) ??
+        current;
       const m = this.ultimateMeta(slotType);
       // ПКМ по слоту — смена выбора, пока ядро его не зафиксировало.
       return html`
@@ -559,6 +609,7 @@ export class UnitDisplay extends LitElement implements Controller {
             m.key,
             hotkey,
           )}
+          ${this.renderLendLeaseBadge()}
           ${this.renderUltimateChooser()}
         </div>
       `;
@@ -621,7 +672,7 @@ export class UnitDisplay extends LitElement implements Controller {
     if (!this._ultimateChooserOpen) return null;
     this.ensureLoginChecked();
     this.ensureUltUnlocks();
-    // terron 24.08 (репорт владельца «террор там какого хуя забыл»): ролл
+    // terron 24.08 (репорт владельца «что там делает террор»): ролл
     // фильтруется и КЛИЕНТСКИМ кэшем рубильника — резюмнутые матчи со старым
     // конфигом не знают TERRON_DISABLED_ULTS, а ролл обязан совпадать с /ults.
     const pool = Ultimates.types.filter(
@@ -654,7 +705,7 @@ export class UnitDisplay extends LitElement implements Controller {
     );
     return html`
       <div
-        class="absolute bottom-full right-0 mb-28 z-[110] bg-gray-900/95 border border-yellow-600/50 rounded-sm p-2 w-max shadow-lg"
+        class="js-ult-chooser absolute bottom-full right-0 mb-28 z-[110] bg-gray-900/95 border border-yellow-600/50 rounded-sm p-2 w-max shadow-lg"
       >
         <div class="text-[10px] text-yellow-300 text-center mb-1.5 font-bold">
           ${translateText("ultimate.chooser_title")}
@@ -669,6 +720,7 @@ export class UnitDisplay extends LitElement implements Controller {
           )}
         </div>
         ${this.renderUltRefreshRow()}
+        ${this.renderUltCellTip(grid, unlocked)}
         <div class="text-[9px] text-gray-400 text-center mt-1.5 max-w-[220px]">
           ${L("1 выбор на игру", "1 pick per game")}
         </div>
@@ -807,11 +859,17 @@ export class UnitDisplay extends LitElement implements Controller {
       : selected
         ? "border-yellow-500 bg-slate-400/20 cursor-pointer"
         : "border-slate-600 cursor-pointer hover:bg-gray-700";
-    const hovered = this._hoveredUltCell === t;
     return html`
       <div
         class="relative w-16 h-[68px] flex flex-col items-center justify-center gap-0.5 border rounded-sm p-1 ${stateClass}"
-        @mouseenter=${() => {
+        @mouseenter=${(e: MouseEvent) => {
+          const cell = e.currentTarget as HTMLElement;
+          const panel = cell.closest(".js-ult-chooser");
+          const c = cell.getBoundingClientRect();
+          const pr = panel?.getBoundingClientRect();
+          this._ultTipAt = pr
+            ? { x: c.left + c.width / 2 - pr.left, y: c.top - pr.top }
+            : null;
           this._hoveredUltCell = t;
         }}
         @mouseleave=${() => {
@@ -829,27 +887,6 @@ export class UnitDisplay extends LitElement implements Controller {
         }}
       >
         ${digitBadge}
-        ${hovered
-          ? html`<div
-              class="js-screen-tip absolute bottom-full left-1/2 -translate-x-1/2 mb-1 w-max max-w-[240px] text-left text-gray-200 text-xs bg-gray-800/95 backdrop-blur-xs rounded-sm p-2 z-[120] shadow-lg pointer-events-none"
-            >
-              <div class="font-bold text-sm mb-1 text-yellow-200">
-                ${translateText("unit_type." + m.key)}
-              </div>
-              <div>
-                ${translateText("build_menu.desc." + m.key, BUILD_DESC_PARAMS)}
-              </div>
-              ${locked
-                ? html`<div class="mt-1 text-[10px] text-amber-400 font-bold">
-                    ${translateText(
-                      keyLocked
-                        ? "ultimate.locked_hint"
-                        : "ultimate.prime_locked",
-                    )}
-                  </div>`
-                : ""}
-            </div>`
-          : ""}
         <img src=${m.icon} class="size-6" alt=${m.key} />
         <div class="text-[9px] text-gray-200 text-center leading-tight">
           ${translateText("unit_type." + m.key)}
@@ -866,6 +903,41 @@ export class UnitDisplay extends LitElement implements Controller {
             </div>`}
       </div>
     `;
+  }
+
+  /**
+   * terron 08.10 (репорт novat222 из беты, скрин: «текст слева ультимейтов не
+   * видно»): подсказка жила ВНУТРИ ячейки, а в режиме «все ульты» сетка
+   * прокручивается (`overflow-y-auto`) — и прокручиваемый блок обрезает всё,
+   * что выходит за его края, в том числе по горизонтали. Подсказка рисуется
+   * на уровне ПАНЕЛИ (она ничего не режет); точка — центр верха ячейки.
+   * В экран её по-прежнему вписывает `updated()` (класс js-screen-tip).
+   */
+  private renderUltCellTip(grid: UltGridSlot[], unlocked: boolean) {
+    const t = this._hoveredUltCell;
+    const at = this._ultTipAt;
+    if (t === null || at === null) return null;
+    const slot = grid.find((g) => g.type === t);
+    if (!slot) return null;
+    const keyLocked = ultLockedForMe(t);
+    const locked = (slot.premium && !unlocked) || keyLocked;
+    const m = this.ultimateMeta(t);
+    return html`<div
+      class="js-screen-tip absolute w-max max-w-[240px] text-left text-gray-200 text-xs bg-gray-800/95 backdrop-blur-xs rounded-sm p-2 z-[120] shadow-lg pointer-events-none"
+      style="left:${at.x}px;top:${at.y}px;transform:translate(-50%, calc(-100% - 4px))"
+    >
+      <div class="font-bold text-sm mb-1 text-yellow-200">
+        ${translateText("unit_type." + m.key)}
+      </div>
+      <div>${translateText("build_menu.desc." + m.key, BUILD_DESC_PARAMS)}</div>
+      ${locked
+        ? html`<div class="mt-1 text-[10px] text-amber-400 font-bold">
+            ${translateText(
+              keyLocked ? "ultimate.locked_hint" : "ultimate.prime_locked",
+            )}
+          </div>`
+        : ""}
+    </div>`;
   }
 
   // terron: ультимейты — клик по карточке: лишь локальный пре-выбор (слот
@@ -894,7 +966,10 @@ export class UnitDisplay extends LitElement implements Controller {
     structureKey: string,
     hotkey: string,
   ) {
-    if (this.game.config().isUnitDisabled(unitType)) {
+    if (
+      this.game.config().isUnitDisabled(unitType) ||
+      hiddenBuild(this.game, unitType)
+    ) {
       return html``;
     }
     // ⚠️ terron 01.09 — БОЕВОЙ БАГ: в тултипе печаталось

@@ -14,6 +14,8 @@ import {
   translateText,
 } from "../client/Utils";
 import { unitNameI18nKey } from "./UnitCatalog";
+import { fairBotByKey } from "../core/execution/fairbot/FairBotRoster";
+import { SendKickFairBotIntentEvent } from "./Transport";
 import { assetUrl } from "../core/AssetUrls";
 import { EventBus } from "../core/EventBus";
 import {
@@ -123,6 +125,8 @@ export class JoinLobbyModal extends BaseModal {
   @state() private gameConfig: GameConfig | null = null;
   @state() private currentLobbyId: string = "";
   @state() private currentClientID: string = "";
+  // terron 04.10: кто может убирать честных ботов (первый зашедший, сервер).
+  @state() private fairBotCommanderClientID: string | null = null;
   @state() private nationCount: number = 0;
   @state() private lobbyStartAt: number | null = null;
   @state() private serverTimeOffset: number = 0;
@@ -618,6 +622,7 @@ export class JoinLobbyModal extends BaseModal {
             : html`
                 ${this.renderDiamondHero()}${this.renderDiamondStrip()}
                 ${this.gameConfig ? this.renderGameConfig() : html``}
+                ${this.renderFairBots()}
                 ${this.players.length > 0
                   ? html`
                       <lobby-player-view
@@ -880,6 +885,84 @@ export class JoinLobbyModal extends BaseModal {
    * не нравится») — в окне, где главное таймер, победитель это справка, а не
    * герой. Всё остальное про него игрок дочитает в досье по ссылке.
    */
+  /**
+   * terron 04.10: ЧЕСТНЫЕ БОТЫ ЛОББИ — список с кнопкой «убрать».
+   * Жалобы беты: «боты слишком сильные». Убрать их может ПЕРВЫЙ зашедший в
+   * лобби человек (ушёл — право переходит к следующему по порядку входа);
+   * кто это — решает сервер и присылает в lobby_info. Остальные видят, кто
+   * решает. После старта матча блока нет: состав закреплён.
+   */
+  private renderFairBots() {
+    const keys = this.gameConfig?.fairBots ?? [];
+    if (keys.length === 0) return "";
+    const commander = this.fairBotCommanderClientID;
+    const iAmCommander =
+      commander !== null &&
+      commander !== "" &&
+      commander === this.currentClientID;
+    const commanderName =
+      this.players.find((p) => p.clientID === commander)?.username ?? null;
+    const ru = getCurrentLang() === "ru";
+    return html`
+      <div
+        class="border px-3 py-2 text-sm"
+        style="border-color:rgba(43,42,36,0.25);background:rgba(43,42,36,0.04)"
+      >
+        <!-- ⚠️ Цвета ТЁМНЫЕ: окно лобби — светлая сайтовая модалка. -->
+        <div class="font-bold mb-1" style="color:var(--t-ink,#2b2a24)">
+          ${L("⚔ Боты в матче", "⚔ Bots in this match")}
+        </div>
+        <div class="flex flex-col gap-1">
+          ${keys.map((key) => {
+            const p = fairBotByKey(key);
+            const name = p ? (ru ? p.ru : p.en) : key;
+            return html`<div class="flex items-center gap-2">
+              ${p
+                ? html`<img
+                    src=${assetUrl(`flags/${p.flag}.svg`)}
+                    alt=""
+                    class="w-6 h-4 shrink-0 object-cover"
+                  />`
+                : ""}
+              <span class="flex-1 min-w-0 truncate"
+                >${name} <span style="color:#6b6759">[${L("бот", "bot")}]</span></span
+              >
+              ${iAmCommander
+                ? html`<button
+                    class="shrink-0 px-2 py-0.5 text-xs border"
+                    style="border-color:rgba(181,52,40,0.45);background:rgba(181,52,40,0.08);color:#7a2a1f"
+                    @click=${() => this.kickFairBot(key)}
+                  >
+                    ✕ ${L("убрать", "remove")}
+                  </button>`
+                : ""}
+            </div>`;
+          })}
+        </div>
+        <div class="text-xs mt-1" style="color:#6b6759">
+          ${iAmCommander
+            ? L(
+                "Ты зашёл первым — можешь убрать ботов до старта.",
+                "You joined first — you can remove bots before the start.",
+              )
+            : commanderName
+              ? L(
+                  `Убрать ботов может ${commanderName} — зашёл первым.`,
+                  `${commanderName} joined first and can remove bots.`,
+                )
+              : L(
+                  "Убрать ботов может первый зашедший в лобби.",
+                  "The first player in the lobby can remove bots.",
+                )}
+        </div>
+      </div>
+    `;
+  }
+
+  private kickFairBot(key: string) {
+    this.eventBus?.emit(new SendKickFairBotIntentEvent(key));
+  }
+
   private renderDiamondStrip() {
     if (this.eventTier() !== "diamond") return "";
     void this.loadDiamondBoard();
@@ -1775,6 +1858,10 @@ export class JoinLobbyModal extends BaseModal {
       "lobbyCreatorClientID" in lobby
         ? (lobby.lobbyCreatorClientID ?? null)
         : null;
+    this.fairBotCommanderClientID =
+      "fairBotCommanderClientID" in lobby
+        ? (lobby.fairBotCommanderClientID ?? null)
+        : null;
 
     // terron: отсчёт старта — только у приватного лобби (request_start/cancel_start).
     if (this.isPrivateLobby()) {
@@ -2188,12 +2275,19 @@ export class JoinLobbyModal extends BaseModal {
       return false;
     }
 
-    let gameInfo: { exists?: boolean };
+    let gameInfo: { exists?: boolean; ended?: boolean };
     try {
       gameInfo = await response.json();
     } catch (error) {
       console.warn("Failed to parse active lobby response", error);
       return false;
+    }
+
+    // terron 06.10: матч закончен, но ещё живёт на сервере (кто-то сидит на
+    // экране итогов) — открываем реплей. Архив не успел записаться или не
+    // подошёл — заходим в живой матч, как раньше.
+    if (gameInfo.exists && gameInfo.ended) {
+      if ((await this.checkArchivedGame(lobbyId)) === "success") return true;
     }
 
     if (gameInfo.exists) {

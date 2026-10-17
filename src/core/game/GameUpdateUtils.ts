@@ -7,6 +7,23 @@ import {
   PlayerUpdate,
 } from "./GameUpdates";
 
+// terron 15.10 ПАМЯТЬ: дифф без замыкания на каждый вызов и с ЛЕНИВЫМ
+// объектом — у неизменившегося игрока (большинство наций на большой карте)
+// diffPlayerUpdate больше не выделяет ничего. Состояние модульное: функция
+// синхронная и не реентерабельная.
+let diffOut: PlayerUpdate | null = null;
+let diffNext: PlayerUpdate | null = null;
+
+function setIfDifferent<K extends keyof PlayerUpdate>(
+  key: K,
+  equal: boolean,
+): void {
+  if (equal) return;
+  const next = diffNext!;
+  diffOut ??= { type: GameUpdateType.Player, id: next.id };
+  (diffOut[key] as PlayerUpdate[K]) = next[key] as PlayerUpdate[K];
+}
+
 /**
  * Build a partial PlayerUpdate containing only fields whose value differs
  * between `prev` and `next`. Returns null if nothing changed.
@@ -25,18 +42,8 @@ export function diffPlayerUpdate(
   prev: PlayerUpdate,
   next: PlayerUpdate,
 ): PlayerUpdate | null {
-  const diff: PlayerUpdate = { type: GameUpdateType.Player, id: next.id };
-  let changed = false;
-
-  const setIfDifferent = <K extends keyof PlayerUpdate>(
-    key: K,
-    equal: boolean,
-  ) => {
-    if (!equal) {
-      (diff[key] as PlayerUpdate[K]) = next[key] as PlayerUpdate[K];
-      changed = true;
-    }
-  };
+  diffOut = null;
+  diffNext = next;
 
   setIfDifferent("clientID", prev.clientID === next.clientID);
   setIfDifferent("name", prev.name === next.name);
@@ -103,9 +110,21 @@ export function diffPlayerUpdate(
   // terron: ультимейты — выбор фиксируется раз за матч, диф сработает единожды.
   setIfDifferent("ultimateChoice", prev.ultimateChoice === next.ultimateChoice);
   setIfDifferent(
+    "stolenCasts",
+    stringArrayEqual(prev.stolenCasts, next.stolenCasts),
+  );
+  setIfDifferent(
+    "lateJoinImmuneUntil",
+    prev.lateJoinImmuneUntil === next.lateJoinImmuneUntil,
+  );
+  setIfDifferent(
     "pirateShipReadyAt",
     prev.pirateShipReadyAt === next.pirateShipReadyAt,
   );
+  // terron 07.10: ЛЕНД-ЛИЗ.
+  setIfDifferent("stolenSource", prev.stolenSource === next.stolenSource);
+  setIfDifferent("outcastUntil", prev.outcastUntil === next.outcastUntil);
+  setIfDifferent("debtLeft", prev.debtLeft === next.debtLeft);
   // terron: ультимейты — суммарные метрики (растут максимум раз в секунду).
   setIfDifferent("ultStolen", prev.ultStolen === next.ultStolen);
   setIfDifferent(
@@ -155,7 +174,10 @@ export function diffPlayerUpdate(
     splitRescueEqual(prev.splitRescue, next.splitRescue),
   );
 
-  return changed ? diff : null;
+  const out = diffOut;
+  diffOut = null;
+  diffNext = null;
+  return out;
 }
 
 // terron: ультимейты — Раскол: равенство маркера спасения Т (null-безопасно).
@@ -227,22 +249,22 @@ export function applyStateUpdate(target: PlayerState, pu: PlayerUpdate): void {
   }
   // Slice() to detach from the wire object — accumulated state mustn't share
   // mutable arrays with per-tick update payloads.
-  if (pu.allies !== undefined) target.allies = pu.allies.slice();
-  if (pu.targets !== undefined) target.targets = pu.targets.slice();
-  if (pu.outgoingAllianceRequests !== undefined) {
+  if (Array.isArray(pu.allies)) target.allies = pu.allies.slice();
+  if (Array.isArray(pu.targets)) target.targets = pu.targets.slice();
+  if (Array.isArray(pu.outgoingAllianceRequests)) {
     target.outgoingAllianceRequests = pu.outgoingAllianceRequests.slice();
   }
-  if (pu.outgoingAttacks !== undefined) {
+  if (Array.isArray(pu.outgoingAttacks)) {
     target.outgoingAttacks = pu.outgoingAttacks;
   }
-  if (pu.incomingAttacks !== undefined) {
+  if (Array.isArray(pu.incomingAttacks)) {
     target.incomingAttacks = pu.incomingAttacks;
   }
-  if (pu.alliances !== undefined) target.alliances = pu.alliances;
+  if (Array.isArray(pu.alliances)) target.alliances = pu.alliances;
   if (pu.outgoingEmojis !== undefined)
     target.outgoingEmojis = pu.outgoingEmojis;
   // terron: авиация — десантные плацдармы (таймер окружения).
-  if (pu.airborneBeachheads !== undefined) {
+  if (Array.isArray(pu.airborneBeachheads)) {
     target.airborneBeachheads = pu.airborneBeachheads.slice();
   }
   // terron: авиация — счётчик высадок (цена в радиале).
@@ -250,12 +272,19 @@ export function applyStateUpdate(target: PlayerState, pu: PlayerUpdate): void {
     target.airborneAssaultsBuilt = pu.airborneAssaultsBuilt;
   }
   // terron: ультимейты — зафиксированный выбор.
+  if (pu.lateJoinImmuneUntil !== undefined) {
+    target.lateJoinImmuneUntil = pu.lateJoinImmuneUntil;
+  }
   if (pu.pirateShipReadyAt !== undefined) {
     target.pirateShipReadyAt = pu.pirateShipReadyAt;
   }
   if (pu.ultimateChoice !== undefined) {
     target.ultimateChoice = pu.ultimateChoice;
   }
+  if (Array.isArray(pu.stolenCasts)) target.stolenCasts = pu.stolenCasts.slice();
+  if (pu.stolenSource !== undefined) target.stolenSource = pu.stolenSource;
+  if (pu.outcastUntil !== undefined) target.outcastUntil = pu.outcastUntil;
+  if (pu.debtLeft !== undefined) target.debtLeft = pu.debtLeft;
   // terron: ультимейты — суммарные метрики (тултип слота ульты).
   if (pu.ultStolen !== undefined) target.ultStolen = pu.ultStolen;
   if (pu.ultStolenGained !== undefined) {

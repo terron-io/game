@@ -18,7 +18,7 @@
 // Стиль намеренно как у `Toast.confirmDialog` — обычный DOM без Lit: модалка
 // нужна и на сайте, и поверх игрового HUD.
 
-import { gameOrigin } from "./GameHost";
+import { gameOrigin, publicSiteOrigin } from "./GameHost";
 import { Host } from "./PlatformHost";
 import { L, getCurrentLang } from "./Utils";
 
@@ -217,7 +217,14 @@ export function openLegalDoc(doc: LegalDoc, section?: string): void {
           DOC_PATH[doc],
       );
       // Вне площадки честнее просто показать страницу; внутри — нельзя уводить.
-      if (!onPlatform()) window.open(docUrl(doc), "_blank", "noopener");
+      // terron 12.10: новое окно в апке = системный браузер, а из бандла
+      // относительный адрес стал бы localhost — открываем публичный сайт.
+      if (!onPlatform())
+        window.open(
+          `${publicSiteOrigin()}${DOC_PATH[doc]}`,
+          "_blank",
+          "noopener",
+        );
     });
 }
 

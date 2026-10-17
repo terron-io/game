@@ -22,17 +22,17 @@ import { MouseMoveEvent, MouseOverEvent } from "../InputHandler";
 import { UIState } from "../UIState";
 import { buttonFor } from "../UltSlots";
 import { ghostKindFor } from "../UnitVisuals";
+import { OverlaySurface } from "./OverlayCanvas";
 
 const ICON_PX = 30; // размер иконки под курсором
 
 export class WarshipPreviewController implements Controller {
+  private readonly surface = new OverlaySurface();
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private glCanvas: HTMLElement | null = null;
   private destroyed = false;
   private readonly mousePos = { x: -1, y: -1 };
-  private cssW = 0;
-  private cssH = 0;
 
   /** Кэш загруженных картинок по URL: адрес даёт реестр подмен. */
   private readonly icons = new Map<string, HTMLImageElement>();
@@ -94,29 +94,15 @@ export class WarshipPreviewController implements Controller {
     const ctx = this.ctx;
     if (!canvas || !ctx) return;
 
-    const dpr = window.devicePixelRatio || 1;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    if (w !== this.cssW || h !== this.cssH) {
-      this.cssW = w;
-      this.cssH = h;
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-    }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
     // ⚠️ Рисуем ТОЛЬКО если единый решатель гостов сказал «этому юниту —
     // иконка» (client/UnitVisuals.ts). Правило владельца: ОДИН гост на юнит,
     // если не сказано иное; тип с иконкой крестика уже не получает.
     const ghost = this.uiState.ghostStructure;
-    if (
-      ghost === null ||
-      this.mousePos.x < 0 ||
-      ghostKindFor(ghost as UnitType, 0) !== "icon"
-    ) {
-      return;
-    }
+    const wanted =
+      ghost !== null &&
+      this.mousePos.x >= 0 &&
+      ghostKindFor(ghost as UnitType, 0) === "icon";
+    if (!this.surface.prepare(canvas, ctx, wanted) || ghost === null) return;
     const me = this.game.myPlayer();
     if (!me || !me.isAlive()) return;
 

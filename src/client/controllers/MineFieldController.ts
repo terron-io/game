@@ -12,6 +12,7 @@ import { Cell, UnitType } from "../../core/game/Game";
 import { GameView } from "../../core/game/GameView";
 import { Controller } from "../Controller";
 import { TransformHandler } from "../TransformHandler";
+import { OverlaySurface } from "./OverlayCanvas";
 
 const POLL_MS = 700; // мины статичны — досеваем нечасто
 const STRIDE = 4; // шаг скана вьюпорта (ищем берег)
@@ -20,15 +21,15 @@ const HARD_CAP = 40; // абсолютный предел
 const SCREEN_MARGIN = 30;
 
 export class MineFieldController implements Controller {
+  private readonly surface = new OverlaySurface();
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private glCanvas: HTMLElement | null = null;
   private active = false;
   private destroyed = false;
-  private cssW = 0;
-  private cssH = 0;
   // Мировые координаты тайлов-воды, где стоят мины.
   private mines: Array<[number, number]> = [];
+  private lastDrawKey = "";
 
   constructor(
     private readonly game: GameView,
@@ -123,16 +124,18 @@ export class MineFieldController implements Controller {
     if (!ctx || !c) return;
     const w = window.innerWidth;
     const h = window.innerHeight;
-    if (this.cssW !== w || this.cssH !== h) {
-      const dpr = window.devicePixelRatio || 1;
-      c.width = Math.round(w * dpr);
-      c.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      this.cssW = w;
-      this.cssH = h;
+    const show = this.active && this.mines.length > 0;
+    // terron 15.10 ЛАГИ ТЕЛЕФОНОВ: мины статичны — перерисовываем только когда
+    // сдвинулась камера, сменился экран или досеялись новые. Раньше все мины
+    // (со save/restore и 8 штрихами каждая) рисовались заново 60 раз в секунду.
+    const th = this.transformHandler;
+    const key = `${w}|${h}|${th.scale}|${th.offsetX}|${th.offsetY}|${this.mines.length}`;
+    if (show && key === this.lastDrawKey) return;
+    if (!this.surface.prepare(c, ctx, show)) {
+      this.lastDrawKey = "";
+      return;
     }
-    ctx.clearRect(0, 0, w, h);
-    if (!this.active || this.mines.length === 0) return;
+    this.lastDrawKey = key;
 
     // Размер мины ∝ экранному размеру тайла (пропорционально зуму).
     const o0 = this.transformHandler.worldToScreenCoordinates(new Cell(0, 0));
@@ -141,7 +144,9 @@ export class MineFieldController implements Controller {
     const r = Math.max(3, Math.min(16, tilePx * 0.9));
 
     for (const [wx, wy] of this.mines) {
-      const s = this.transformHandler.worldToScreenCoordinates(new Cell(wx, wy));
+      const s = this.transformHandler.worldToScreenCoordinates(
+        new Cell(wx, wy),
+      );
       if (
         s.x < -SCREEN_MARGIN ||
         s.x > w + SCREEN_MARGIN ||

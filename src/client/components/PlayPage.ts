@@ -1,11 +1,26 @@
 import { LitElement, html } from "lit";
 import { customElement, state } from "lit/decorators.js";
 import { getMyProfile } from "../Api";
-import { L } from "../Utils";
-import { brandLogo } from "./ui/brandLogo";
-import type { UsernameInput } from "../UsernameInput";
+import { isLoggedIn } from "../Auth";
+import {
+  GUEST_PROGRESS_EVENT,
+  guestProgressNow,
+  loadGuestProgress,
+  shouldNudgeGuest,
+} from "../GuestProgress";
 import "../SkinBarPreview";
 import "../SkinInput";
+import type { UsernameInput } from "../UsernameInput";
+import { L } from "../Utils";
+import {
+  currentWallet,
+  payPacks,
+  refreshWallet,
+  startWalletStore,
+  WALLET_EVENT,
+} from "../WalletStore";
+import { brandLogo } from "./ui/brandLogo";
+import { navBalance } from "./ui/navBalance";
 import "./AndroidPromo";
 import "./NewsBox";
 
@@ -37,6 +52,21 @@ export class PlayPage extends LitElement {
     // Вход/выход происходит без перезагрузки (внутри площадки её и не бывает) —
     // без этого сигнала угол держал бы человечка до F5.
     window.addEventListener("terron-auth-changed", this.onAuthChanged);
+    window.addEventListener(WALLET_EVENT, this._onLangLoaded);
+    window.addEventListener(GUEST_PROGRESS_EVENT, this._onLangLoaded);
+    void this.loadAccountStrip();
+  }
+
+  /** terron 08.10: строка под верхней панелью телефона — баланс у вошедшего,
+   *  «не сохранено матчей» у гостя (на десктопе то же живёт в шапке). */
+  private async loadAccountStrip(): Promise<void> {
+    if (await isLoggedIn().catch(() => false)) {
+      startWalletStore();
+      void refreshWallet();
+      void payPacks();
+    } else {
+      void loadGuestProgress();
+    }
   }
 
   /** Аватарка берётся из профиля: у гостя запрос не уходит вовсе (нет токена). */
@@ -51,6 +81,7 @@ export class PlayPage extends LitElement {
 
   private onAuthChanged = () => {
     void this.loadAvatar();
+    void this.loadAccountStrip();
   };
 
   disconnectedCallback() {
@@ -59,6 +90,8 @@ export class PlayPage extends LitElement {
       this.handleValidityChange,
     );
     window.removeEventListener("terron-auth-changed", this.onAuthChanged);
+    window.removeEventListener(WALLET_EVENT, this._onLangLoaded);
+    window.removeEventListener(GUEST_PROGRESS_EVENT, this._onLangLoaded);
     super.disconnectedCallback();
   }
 
@@ -77,6 +110,26 @@ export class PlayPage extends LitElement {
 
   private _onLangLoaded = () => this.requestUpdate();
 
+  /** Телефон: баланс (вошёл) или напоминание сохранить прогресс (гость). */
+  private renderAccountStrip() {
+    // terron 14.10: баланс вошедшего живёт В ВЕРХНЕЙ ПАНЕЛИ (рядом с
+    // аватаркой), отдельной строки под ней больше нет (просьба владельца).
+    if (currentWallet()) return "";
+    const g = guestProgressNow();
+    if (!shouldNudgeGuest(g)) return "";
+    return html`<button
+      class="lg:hidden account-strip-guest"
+      style="box-shadow:none !important"
+      @click=${() => window.showPage?.("page-account")}
+    >
+      ${L(
+        `Не сохранено матчей: ${g!.games} — войди, и они перенесутся в аккаунт`,
+        `Unsaved matches: ${g!.games} — sign in to keep them`,
+      )}
+      <b>›</b>
+    </button>`;
+  }
+
   render() {
     return html`
       <div
@@ -90,7 +143,9 @@ export class PlayPage extends LitElement {
              styles.css — тут НЕ дублируем pt, иначе «лоб» над лого. -->
         <div class="lg:hidden bg-surface border-b border-black/15">
           <div
-            class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center h-14 px-2 gap-2"
+            class=${currentWallet()
+              ? "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center h-14 px-2 gap-2"
+              : "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center h-14 px-2 gap-2"}
           >
             <button
               id="hamburger-btn"
@@ -119,7 +174,9 @@ export class PlayPage extends LitElement {
             </button>
 
             <div
-              class="col-start-2 flex items-center justify-center min-w-0"
+              class=${currentWallet()
+                ? "col-start-2 flex items-center justify-start min-w-0 overflow-hidden"
+                : "col-start-2 flex items-center justify-center min-w-0"}
             >
               <!-- terron 11.09: ТРЕТЬЕ место логотипа (мобильная верхняя панель) —
                    именно его модерация Яндекса и снимала как «TERRON»: навбары
@@ -136,16 +193,22 @@ export class PlayPage extends LitElement {
                  С аватаркой она становится КВАДРАТОМ ВО ВСЮ ВЫСОТУ ПАНЕЛИ и уходит
                  вплотную в угол (решение владельца 25.08): отрицательные поля
                  съедают px-2 у сетки, скругления снимаем — угол панели квадратный. -->
+            <div class="col-start-3 justify-self-end flex items-center gap-2">
+            ${currentWallet() ? navBalance({ compact: true }) : ""}
             <button
               style=${this.avatar
                 ? "box-shadow:none !important;background:transparent !important;padding:0"
                 : "box-shadow:none !important;background:transparent !important"}
               class=${this.avatar
-                ? "col-start-3 justify-self-end h-14 w-14 shrink-0 flex rounded-none items-center justify-center overflow-hidden -mr-2 -my-2"
-                : "col-start-3 justify-self-end h-10 shrink-0 aspect-[4/3] flex rounded-md items-center justify-center transition-colors"}
+                ? "h-14 w-14 shrink-0 flex rounded-none items-center justify-center overflow-hidden -mr-2 -my-2"
+                : "h-10 shrink-0 aspect-[4/3] flex rounded-md items-center justify-center transition-colors"}
               @click=${() => window.showPage?.("page-account")}
-              aria-label=${this.avatar ? L("Аккаунт", "Account") : L("Вход", "Sign in")}
-              title=${this.avatar ? L("Аккаунт", "Account") : L("Вход", "Sign in")}
+              aria-label=${this.avatar
+                ? L("Аккаунт", "Account")
+                : L("Вход", "Sign in")}
+              title=${this.avatar
+                ? L("Аккаунт", "Account")
+                : L("Вход", "Sign in")}
             >
               ${this.avatar
                 ? html`<img
@@ -168,8 +231,15 @@ export class PlayPage extends LitElement {
                     <path d="M5 20a7 7 0 0 1 14 0" />
                   </svg>`}
             </button>
+            </div>
           </div>
         </div>
+        ${this.renderAccountStrip()}
+
+        <!-- terron 12.10: плашка удаления аккаунта (DeletionBanner) — в потоке
+             страницы, на месте новостей: ничего не перекрывает и видна только
+             на главном экране. Lit этот div не трогает, наполняет его модуль. -->
+        <div id="terron-deletion-slot" class="w-full"></div>
 
         <news-box></news-box>
 

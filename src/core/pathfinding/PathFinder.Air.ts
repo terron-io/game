@@ -5,9 +5,26 @@ import { PathFinder } from "./types";
 
 export class AirPathFinder implements PathFinder<TileRef> {
   private seed: number;
+  // terron 14.10 ПАМЯТЬ: каждый findPath начинает с ТОГО ЖЕ зерна, то есть тянет
+  // одну и ту же последовательность чисел. Раньше на каждый вызов создавался новый
+  // PseudoRandom (seedrandom: строка + таблица ARC4 на 256 ячеек) — а снаряды ПВО и
+  // кораблей пересчитывают путь к движущейся цели КАЖДЫЙ ход (~8 % мусора
+  // симуляции). Теперь генератор один, а уже вытянутые числа запоминаются и
+  // переигрываются с начала: результат байт-в-байт прежний.
+  private rng: PseudoRandom | null = null;
+  private draws: number[] = [];
+  private drawPos = 0;
 
   constructor(private game: Game) {
     this.seed = game.ticks();
+  }
+
+  private draw(): number {
+    if (this.drawPos === this.draws.length) {
+      this.rng ??= new PseudoRandom(this.seed);
+      this.draws.push(this.rng.next());
+    }
+    return this.draws[this.drawPos++];
   }
 
   findPath(from: TileRef | TileRef[], to: TileRef): TileRef[] | null {
@@ -15,12 +32,12 @@ export class AirPathFinder implements PathFinder<TileRef> {
       throw new Error("AirPathFinder does not support multiple start points");
     }
 
-    const random = new PseudoRandom(this.seed);
+    this.drawPos = 0;
     const path: TileRef[] = [from];
     let current = from;
 
     while (current !== to) {
-      const next = this.computeNext(current, to, random);
+      const next = this.computeNext(current, to);
       if (next === current) break; // Prevent infinite loop if something breaks
       current = next;
       path.push(current);
@@ -29,11 +46,7 @@ export class AirPathFinder implements PathFinder<TileRef> {
     return path;
   }
 
-  private computeNext(
-    from: TileRef,
-    to: TileRef,
-    random: PseudoRandom,
-  ): TileRef {
+  private computeNext(from: TileRef, to: TileRef): TileRef {
     const x = this.game.x(from);
     const y = this.game.y(from);
     const dstX = this.game.x(to);
@@ -54,7 +67,8 @@ export class AirPathFinder implements PathFinder<TileRef> {
       // Can only move in X
       nextX += x < dstX ? 1 : -1;
     } else {
-      if (random.chance(ratio)) {
+      // = PseudoRandom.chance(ratio): nextInt(0, ratio) === 0 (ratio — целое).
+      if (Math.floor(this.draw() * ratio) === 0) {
         nextX += x < dstX ? 1 : -1;
       } else {
         nextY += y < dstY ? 1 : -1;

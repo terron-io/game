@@ -23,13 +23,13 @@ void main() {
   ivec2 tc = ivec2(floor(vWorldPos));
   if (tc.x < 0 || tc.y < 0 || tc.x >= int(uMapSize.x) || tc.y >= int(uMapSize.y)) discard;
 
-  uint raw = texelFetch(uTileTex, tc, 0).r;
+  uint raw = texelFetch(uTileTex, mapTx(tc), 0).r;
   uint owner = raw & uint(OWNER_MASK);
 
   // Read pre-computed border flags from BorderComputePass
-  vec4 borderData = texelFetch(uBorderTex, tc, 0);
+  vec4 borderData = texelFetch(uBorderTex, mapTx(tc), 0);
   float borderType = borderData.r;      // 0=interior, ~0.5=normal, ~1.0=highlight
-  bool defense = texelFetch(uDefenseCoverageTex, tc, 0).r > 0.5; // same-owner defense post nearby
+  bool defense = texelFetch(uDefenseCoverageTex, mapTx(tc), 0).r > 0.5; // same-owner defense post nearby
   float relation = borderData.g;        // 0.0=neutral, ~0.5=friendly, ~1.0=embargo
 
   bool isBorder = borderType > 0.25;

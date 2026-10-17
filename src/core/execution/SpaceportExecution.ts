@@ -11,20 +11,13 @@
 // объявляется в ленте ВСЕМ и с цифрой: ненависть к владельцу должна быть
 // адресной, иначе процент никто не заметит и драмы не выйдет.
 import { renderNumber } from "../../client/Utils";
-import { GameUpdateType } from "../game/GameUpdates";
 import {
   TERRON_SPACEPORT_FLAT,
   TERRON_SPACEPORT_SEA_MULT,
   TERRON_SPACEPORT_TAX_PCT,
 } from "../configuration/TerronTuning";
-import {
-  Gold,
-  MessageType,
-  Player,
-  PlayerType,
-  Unit,
-  UnitType,
-} from "../game/Game";
+import { Gold, MessageType, Player, PlayerType, Unit } from "../game/Game";
+import { GameUpdateType } from "../game/GameUpdates";
 import { spaceportPeriodTicks } from "../game/SpaceportTiming";
 import { PortExecution } from "./PortExecution";
 import { UltimateBuildingExecution } from "./UltimateBuildingExecution";
@@ -38,6 +31,8 @@ export class SpaceportExecution extends UltimateBuildingExecution {
   }
 
   protected onInit(_ticks: number): void {
+    // Окно налога начинается с постройки площадки, а не с начала матча.
+    for (const p of this.mg.players()) this.seen.set(p, p.incomeAccrued());
     // terron 23.08 (решение владельца «подключай космодромы к рельсам и делай
     // их точками портов»): и станцию, и торговые рейсы даёт ОДНА И ТА ЖЕ
     // экзекуция порта — на общих условиях и с обычным КПД (у вышки ×5, тут 1:1).
@@ -82,12 +77,16 @@ export class SpaceportExecution extends UltimateBuildingExecution {
 
     let taken = 0n;
     for (const other of this.mg.players()) {
+      // terron 13.10: отметку дохода обновляем у ВСЕХ, включая владельца, и до
+      // любых пропусков. Раньше первый запуск (seen пуст) и запуск после
+      // захвата площадки облагали доход за ВЕСЬ матч, а не за период.
+      const before = this.seen.get(other);
+      const now = other.incomeAccrued();
+      this.seen.set(other, now);
+      if (before === undefined) continue; // первая отметка — окна ещё нет
       if (other === player) continue;
       if (!other.isAlive()) continue;
       if (other.type() === PlayerType.Bot) continue; // племена не платят
-      const before = this.seen.get(other) ?? 0n;
-      const now = other.incomeAccrued();
-      this.seen.set(other, now);
       const earned = now - before;
       if (earned <= 0n) continue;
       let due = (earned * BigInt(TERRON_SPACEPORT_TAX_PCT)) / 100n;

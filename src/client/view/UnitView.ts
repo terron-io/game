@@ -291,6 +291,10 @@ export class UnitView {
   // (ни одной готовой ракеты). Нужно превью траектории, чтобы выбирать тот же
   // силос, что и сервер (иначе линия рисуется не от того силоса → промахи).
   isInCooldown(): boolean {
+    // terron 12.10: зеркало UnitImpl — у аэропорта один дрон на любом уровне.
+    if (this.type() === UnitType.Airport) {
+      return this.state.missileTimerQueue.length >= 1;
+    }
     return this.state.missileTimerQueue.length === this.state.level;
   }
   targetUnitId(): number | undefined {

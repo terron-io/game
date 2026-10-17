@@ -20,6 +20,7 @@ import { Cell, UnitType } from "../../core/game/Game";
 import { GameView } from "../../core/game/GameView";
 import { Controller } from "../Controller";
 import { TransformHandler } from "../TransformHandler";
+import { OverlaySurface } from "./OverlayCanvas";
 
 const POLL_MS = 250; // как часто проверяем, не пора ли залп (tick-интервал)
 const FLIGHT_MS = 260; // пуля летит бункер → цель
@@ -39,6 +40,7 @@ interface Bullet {
 }
 
 export class BunkerFireController implements Controller {
+  private readonly surface = new OverlaySurface();
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private glCanvas: HTMLElement | null = null;
@@ -48,8 +50,6 @@ export class BunkerFireController implements Controller {
   private lastBurstTick = -Infinity; // game.ticks() последнего залпа
   private discOffsets: Array<[number, number]> = [];
   private destroyed = false;
-  private cssW = 0;
-  private cssH = 0;
 
   constructor(
     private readonly game: GameView,
@@ -134,7 +134,9 @@ export class BunkerFireController implements Controller {
       const bx = this.game.x(u.tile());
       const by = this.game.y(u.tile());
       // Только бункеры, реально видимые в кадре — «навёлся камерой на территорию».
-      const s = this.transformHandler.worldToScreenCoordinates(new Cell(bx, by));
+      const s = this.transformHandler.worldToScreenCoordinates(
+        new Cell(bx, by),
+      );
       if (
         s.x < -SCREEN_MARGIN ||
         s.x > w + SCREEN_MARGIN ||
@@ -223,19 +225,13 @@ export class BunkerFireController implements Controller {
     const ctx = this.ctx;
     if (!canvas || !ctx) return;
 
-    const dpr = window.devicePixelRatio || 1;
     const w = window.innerWidth;
     const h = window.innerHeight;
-    if (w !== this.cssW || h !== this.cssH) {
-      this.cssW = w;
-      this.cssH = h;
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
+    if (
+      !this.surface.prepare(canvas, ctx, this.active && this.bullets.length > 0)
+    ) {
+      return;
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    if (!this.active || this.bullets.length === 0) return;
 
     const now = performance.now();
     const base = Math.max(1, this.tilePx() * 0.5); // «1-пиксельная» пуля (мин 1px)

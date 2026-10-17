@@ -5,9 +5,9 @@ import { assetUrl } from "../../../core/AssetUrls";
 import { EventBus } from "../../../core/EventBus";
 import { PlayerType } from "../../../core/game/Game";
 import { PlayerView } from "../../../core/game/GameView";
-import { actionButton } from "../../components/ui/ActionButton";
 import { SendKickPlayerIntentEvent } from "../../Transport";
 import { translateText } from "../../Utils";
+import { TSM_STYLE } from "../SettingsUi";
 const kickIcon = assetUrl("images/ExitIconWhite.svg");
 const shieldIcon = assetUrl("images/ShieldIconWhite.svg");
 
@@ -95,11 +95,67 @@ export class PlayerModerationModal extends LitElement {
       : translateText("player_panel.kick");
 
     return html`
-      <div class="absolute inset-0 z-1200 flex items-center justify-center p-4">
-        <div
-          class="absolute inset-0 bg-black/60 rounded-2xl"
-          @click=${() => this.closeModal()}
-        ></div>
+      ${TSM_STYLE}
+      <style>
+        .pmm-root {
+          font-family: var(--t-body);
+        }
+        .pmm-root .pmm-backdrop {
+          position: absolute;
+          inset: 0;
+          background: rgba(43, 42, 36, 0.35);
+        }
+        .pmm-root .tsm-panel.pmm-panel {
+          max-width: none;
+          max-height: 90vh;
+          overflow-y: auto;
+        }
+        .pmm-root .pmm-title img {
+          width: 20px;
+          height: 20px;
+        }
+        .pmm-root .pmm-close {
+          font-size: 18px;
+        }
+        .pmm-root .pmm-inner {
+          padding: 10px 14px 14px;
+          border-top: 1px solid var(--t-line);
+        }
+        .pmm-root .pmm-name {
+          margin-bottom: 14px;
+          padding: 8px 12px;
+          font: 600 14px/1.25 var(--t-body);
+          color: var(--t-ink);
+          background: var(--t-parchment);
+          border: 1px solid var(--t-ink);
+          box-shadow: var(--t-shadow-sm);
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .pmm-root .tsm-exit.pmm-kick {
+          width: 100%;
+          margin: 0;
+        }
+        .pmm-root .tsm-exit.pmm-kick img {
+          width: 20px;
+          height: 20px;
+        }
+        .pmm-root .tsm-exit.pmm-kick:disabled,
+        .pmm-root .tsm-exit.pmm-kick:disabled:hover {
+          opacity: 0.45;
+          cursor: not-allowed;
+          color: var(--t-red);
+          background: var(--t-parchment);
+        }
+        .pmm-root .tsm-exit.pmm-kick:disabled:hover img {
+          filter: invert(1) brightness(0.25);
+        }
+      </style>
+      <div
+        class="tsm-root pmm-root absolute inset-0 z-1200 flex items-center justify-center p-4"
+      >
+        <div class="pmm-backdrop" @click=${() => this.closeModal()}></div>
 
         <div
           role="dialog"
@@ -110,29 +166,19 @@ export class PlayerModerationModal extends LitElement {
           @keydown=${this.handleKeydown}
         >
           <div
-            class="rounded-2xl bg-zinc-900 p-5 shadow-2xl ring-1 ring-zinc-800 max-h-[90vh] text-zinc-200"
+            class="tsm-panel pmm-panel"
             @click=${(e: MouseEvent) => e.stopPropagation()}
           >
-            <div class="mb-3 flex items-center justify-between relative">
-              <div class="flex items-center gap-2">
-                <img
-                  src=${shieldIcon}
-                  alt=""
-                  aria-hidden="true"
-                  class="h-5 w-5"
-                />
-                <h2
-                  id="moderation-title"
-                  class="text-lg font-semibold tracking-tight text-zinc-100"
-                >
-                  ${moderationTitle}
-                </h2>
+            <div class="tsm-head">
+              <div class="tsm-title pmm-title">
+                <img src=${shieldIcon} alt="" aria-hidden="true" />
+                <h2 id="moderation-title">${moderationTitle}</h2>
               </div>
 
               <button
                 type="button"
                 @click=${() => this.closeModal()}
-                class="absolute -top-3 -right-3 flex h-7 w-7 items-center justify-center rounded-full bg-zinc-700 text-white shadow-sm hover:bg-red-500 transition-colors focus-visible:ring-2 focus-visible:ring-white/30 focus:outline-hidden"
+                class="tsm-close pmm-close"
                 aria-label=${translateText("common.close")}
                 title=${translateText("common.close")}
               >
@@ -140,27 +186,22 @@ export class PlayerModerationModal extends LitElement {
               </button>
             </div>
 
-            <div
-              class="mb-4 rounded-xl border border-white/10 bg-white/5 px-3 py-2"
-            >
-              <div
-                class="text-sm font-semibold text-zinc-100 truncate"
-                title=${other.displayName()}
-              >
+            <div class="pmm-inner">
+              <div class="pmm-name" title=${other.displayName()}>
                 ${other.displayName()}
               </div>
-            </div>
 
-            <div class="grid auto-cols-fr grid-flow-col gap-1">
-              ${actionButton({
-                onClick: this.handleKickClick,
-                icon: kickIcon,
-                iconAlt: "Kick",
-                title: kickTitle,
-                label: kickTitle,
-                type: "red",
-                disabled: alreadyKicked || !canKick,
-              })}
+              <button
+                @click=${this.handleKickClick}
+                class="tsm-exit pmm-kick"
+                title="${kickTitle}"
+                type="button"
+                aria-label="${kickTitle}"
+                ?disabled=${alreadyKicked || !canKick}
+              >
+                <img src=${kickIcon} alt="Kick" aria-hidden="true" />
+                <span>${kickTitle}</span>
+              </button>
             </div>
           </div>
         </div>

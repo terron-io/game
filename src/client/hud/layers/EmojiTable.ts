@@ -58,9 +58,7 @@ export class EmojiTable extends LitElement {
   private onEmojiClicked: (emoji: string) => void = () => {};
 
   private handleBackdropClick = (e: MouseEvent) => {
-    const panelContent = this.querySelector(
-      'div[class*="bg-zinc-900"]',
-    ) as HTMLElement;
+    const panelContent = this.querySelector(".etb-panel") as HTMLElement;
     if (panelContent && !panelContent.contains(e.target as Node)) {
       this.hideTable();
     }
@@ -72,23 +70,73 @@ export class EmojiTable extends LitElement {
     }
 
     return html`
+      <style>
+        .etb-root {
+          background: rgba(43, 42, 36, 0.2);
+          font-family: var(--t-body);
+        }
+        .etb-root .etb-close {
+          position: absolute;
+          top: -12px;
+          right: -12px;
+          width: 28px;
+          height: 28px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 14px;
+          line-height: 1;
+          color: var(--t-ink);
+          background: var(--t-parchment);
+          border: 1px solid var(--t-ink);
+          box-shadow: var(--t-shadow-sm);
+          z-index: 10004;
+        }
+        .etb-root .etb-close:hover {
+          color: #fff;
+          background: var(--t-red);
+          border-color: var(--t-red);
+        }
+        .etb-root .etb-panel {
+          background: var(--t-sheet);
+          border: 1px solid var(--t-ink);
+          box-shadow: var(--t-shadow);
+          color: var(--t-ink);
+          z-index: 10003;
+        }
+        .etb-root .etb-emoji {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          aspect-ratio: 1 / 1;
+          cursor: pointer;
+          background: var(--t-parchment);
+          border: 1px solid var(--t-line);
+          transition:
+            transform 0.3s,
+            background 0.15s,
+            border-color 0.15s;
+        }
+        .etb-root .etb-emoji:hover {
+          transform: scale(1.1);
+          background: rgba(43, 42, 36, 0.06);
+          border-color: var(--t-ink);
+        }
+        .etb-root .etb-emoji:active {
+          transform: scale(0.95);
+          background: rgba(43, 42, 36, 0.12);
+        }
+      </style>
       <div
-        class="fixed inset-0 bg-black/15 backdrop-brightness-110 flex items-start sm:items-center justify-center z-10002 pt-4 sm:pt-0"
+        class="etb-root fixed inset-0 flex items-start sm:items-center justify-center z-10002 pt-4 sm:pt-0"
         @click=${this.handleBackdropClick}
       >
         <div class="relative">
           <!-- Close button -->
-          <button
-            class="absolute -top-3 -right-3 w-7 h-7 flex items-center justify-center
-                    bg-zinc-700 hover:bg-red-500 text-white rounded-full shadow-sm transition-colors z-10004"
-            @click=${this.hideTable}
-          >
-            ✕
-          </button>
+          <button class="etb-close" @click=${this.hideTable}>✕</button>
 
           <div
-            class="bg-zinc-900/95 p-2 sm:p-3 rounded-[10px] z-10003 shadow-2xl shadow-black/50 ring-1 ring-white/5
-                   w-[calc(100vw-32px)] sm:w-100 max-h-[calc(100vh-60px)] overflow-y-auto"
+            class="etb-panel p-2 sm:p-3 w-[calc(100vw-32px)] sm:w-100 max-h-[calc(100vh-60px)] overflow-y-auto"
             @contextmenu=${(e: MouseEvent) => e.preventDefault()}
             @wheel=${(e: WheelEvent) => e.stopPropagation()}
             @click=${(e: MouseEvent) => e.stopPropagation()}
@@ -97,9 +145,7 @@ export class EmojiTable extends LitElement {
               ${flattenedEmojiTable.map(
                 (emoji) => html`
                   <button
-                    class="flex items-center justify-center cursor-pointer aspect-square
-                           border border-solid border-zinc-600 rounded-lg bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600
-                           text-3xl sm:text-4xl transition-transform duration-300 hover:scale-110 active:scale-95"
+                    class="etb-emoji text-3xl sm:text-4xl"
                     @click=${() => this.onEmojiClicked(emoji)}
                   >
                     ${emoji}

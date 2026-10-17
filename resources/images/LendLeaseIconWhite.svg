@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- terron 07.10: Ленд-лиз — ящик поставки на парашюте (как колонка 39 icon-atlas) -->
+  <path d="M8 20 A24 16 0 0 1 56 20 Z" fill="#fff"/>
+  <g stroke="#fff" stroke-width="2.2" stroke-linecap="round">
+    <line x1="10" y1="20" x2="22" y2="38"/>
+    <line x1="32" y1="20" x2="32" y2="38"/>
+    <line x1="54" y1="20" x2="42" y2="38"/>
+  </g>
+  <rect x="22" y="40" width="20" height="18" fill="none" stroke="#fff" stroke-width="4"/>
+  <g stroke="#fff" stroke-width="3">
+    <line x1="24" y1="42" x2="40" y2="56"/>
+    <line x1="40" y1="42" x2="24" y2="56"/>
+  </g>
+</svg>

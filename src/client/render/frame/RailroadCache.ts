@@ -130,6 +130,15 @@ export class RailroadCache {
   railroadDirty = false;
 
   /**
+   * terron 14.10 ПЕРФ (телефоны): какие СТРОКИ карты тронуты за тик. Раньше
+   * любое изменение (а пока прорастает хоть одна ветка — это каждый ход)
+   * копировало и заливало в GPU всю карту, 2–8 МБ десять раз в секунду.
+   * Два буфера по очереди: кадр читает отданный, кэш пишет в другой.
+   */
+  private dirtyRows: Uint8Array;
+  private dirtyRowsSpare: Uint8Array;
+
+  /**
    * terron 25.08: МГНОВЕННАЯ УКЛАДКА (просьба владельца «сделай моментальные
    * рельсы, пока у меня эта ульта»). У Шагающего города станции перецепляются
    * на КАЖДОМ шаге здания, а прокладка анимируется ~3 тайла/тик с двух концов —
@@ -149,6 +158,24 @@ export class RailroadCache {
   constructor(mapW: number, mapH: number) {
     this.mapW = mapW;
     this.railroadState = new Uint8Array(mapW * mapH);
+    this.dirtyRows = new Uint8Array(mapH);
+    this.dirtyRowsSpare = new Uint8Array(mapH);
+  }
+
+  private markRow(ref: number): void {
+    this.dirtyRows[(ref / this.mapW) | 0] = 1;
+  }
+
+  /**
+   * Отдать карту строк, тронутых с прошлого вызова (1 = строку перезалить),
+   * и начать новую. Отданную читают синхронно в этом же тике (Upload).
+   */
+  takeDirtyRows(): Uint8Array {
+    const out = this.dirtyRows;
+    this.dirtyRows = this.dirtyRowsSpare;
+    this.dirtyRows.fill(0);
+    this.dirtyRowsSpare = out;
+    return out;
   }
 
   /**
@@ -234,7 +261,10 @@ export class RailroadCache {
     }
 
     if (complete) {
-      for (const rt of tiles) this.railroadState[rt.ref] = rt.type + 1;
+      for (const rt of tiles) {
+        this.railroadState[rt.ref] = rt.type + 1;
+        this.markRow(rt.ref);
+      }
       this.railroadDirty = true;
     }
   }
@@ -249,6 +279,7 @@ export class RailroadCache {
       if (count <= 0) {
         this.tileRefCount.delete(rt.ref);
         this.railroadState[rt.ref] = 0;
+        this.markRow(rt.ref);
       } else {
         this.tileRefCount.set(rt.ref, count);
       }
@@ -266,6 +297,7 @@ export class RailroadCache {
         for (let i = anim.headIndex; i < anim.tailIndex; i++) {
           const t = anim.tiles[i]!;
           this.railroadState[t.ref] = t.type + 1;
+          this.markRow(t.ref);
           this.revealedRailTiles.push(t.ref);
         }
         anim.headIndex = anim.tailIndex;
@@ -275,11 +307,13 @@ export class RailroadCache {
         for (let i = anim.headIndex; i < anim.headIndex + RAIL_INCREMENT; i++) {
           const t = anim.tiles[i]!;
           this.railroadState[t.ref] = t.type + 1;
+          this.markRow(t.ref);
           this.revealedRailTiles.push(t.ref);
         }
         for (let i = anim.tailIndex - RAIL_INCREMENT; i < anim.tailIndex; i++) {
           const t = anim.tiles[i]!;
           this.railroadState[t.ref] = t.type + 1;
+          this.markRow(t.ref);
           this.revealedRailTiles.push(t.ref);
         }
         anim.headIndex += RAIL_INCREMENT;

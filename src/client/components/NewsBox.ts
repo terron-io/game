@@ -3,7 +3,31 @@ import { resolveMarkdown } from "lit-markdown";
 import { customElement, state } from "lit/decorators.js";
 import type { NewsItem } from "../../core/ApiSchemas";
 import { getNews } from "../Api";
+import { modalRouter } from "../ModalRouter";
 import { L, translateText } from "../Utils";
+
+// terron 12.10: ВНУТРЕННИЕ ССЫЛКИ НОВОСТЕЙ — БЕЗ НОВОГО ОКНА.
+// В админке новостям ставят относительные адреса (`/wiki/ult`, `/debug`). С
+// `target="_blank"` в апке это новое окно = СИСТЕМНЫЙ БРАУЗЕР, а из локального
+// бандла адрес становится `https://localhost/wiki/ult` (Android) или
+// `capacitor://localhost/...` (iOS) — репорт KAT_Editor 12.10: «игра в меню всё
+// время открывает браузер со ссылкой на localhost». Баннер крутится прямо в
+// меню, тапнуть по нему случайно — проще простого. Внутренний адрес открываем
+// страницей сайта на месте; внешние (t.me и т. п.) по-прежнему в новом окне.
+export function isInternalNewsUrl(url: string): boolean {
+  return url.startsWith("/") && !url.startsWith("//");
+}
+
+function openInternalNews(e: MouseEvent, url: string): void {
+  // Площадочный перехватчик ссылок (capture) мог уже обработать клик сам.
+  if (e.defaultPrevented) return;
+  // cmd/ctrl/средняя кнопка — игрок сам просит новую вкладку (только веб).
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
+    return;
+  e.preventDefault();
+  history.pushState(null, "", url);
+  if (!modalRouter.routeFromPath()) window.location.assign(url);
+}
 
 export type { NewsItem };
 
@@ -177,18 +201,25 @@ export class NewsBox extends LitElement {
               )}</span
             >
             <div class="flex-1 min-w-0">
-              ${item.url
+              ${item.url && isInternalNewsUrl(item.url)
                 ? html`<a
                     href="${item.url}"
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    @click=${(e: MouseEvent) => openInternalNews(e, item.url!)}
                     class="text-sm font-medium text-white hover:text-blue-300 transition-colors truncate block"
                     >${title}</a
                   >`
-                : html`<span
-                    class="text-sm font-medium text-white truncate block"
-                    >${title}</span
-                  >`}
+                : item.url
+                  ? html`<a
+                      href="${item.url}"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="text-sm font-medium text-white hover:text-blue-300 transition-colors truncate block"
+                      >${title}</a
+                    >`
+                  : html`<span
+                      class="text-sm font-medium text-white truncate block"
+                      >${title}</span
+                    >`}
               <!-- фикс высоты: описание ровно в 2 строки (line-clamp + min-h),
                    иначе при перелистывании баннер скакал по высоте.
                    terron: если новость ведёт в Telegram — ссылка ИНЛАЙН в конце
@@ -202,10 +233,7 @@ export class NewsBox extends LitElement {
                       href="${item.url}"
                       target="_blank"
                       rel="noopener noreferrer"
-                      >${L(
-                        "больше читайте в Telegram",
-                        "more on Telegram",
-                      )}</a
+                      >${L("больше читайте в Telegram", "more on Telegram")}</a
                     >`
                   : nothing}</span
               >

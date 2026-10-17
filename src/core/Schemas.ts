@@ -59,7 +59,9 @@ export type Intent =
   | StartGameIntent
   | RequestStartIntent
   | CancelStartIntent
-  | ChooseUltimateIntent;
+  | KickFairBotIntent
+  | ChooseUltimateIntent
+  | LateJoinIntent;
 
 export type AttackIntent = z.infer<typeof AttackIntentSchema>;
 export type CancelAttackIntent = z.infer<typeof CancelAttackIntentSchema>;
@@ -101,6 +103,7 @@ export type UpdateGameConfigIntent = z.infer<
 export type StartGameIntent = z.infer<typeof StartGameIntentSchema>;
 export type RequestStartIntent = z.infer<typeof RequestStartIntentSchema>;
 export type CancelStartIntent = z.infer<typeof CancelStartIntentSchema>;
+export type KickFairBotIntent = z.infer<typeof KickFairBotIntentSchema>;
 export type ChooseUltimateIntent = z.infer<typeof ChooseUltimateIntentSchema>;
 
 export type Turn = z.infer<typeof TurnSchema>;
@@ -116,6 +119,7 @@ export type ClientMessage =
   | ClientLogMessage
   | ClientHashMessage
   | ClientInputModeMessage
+  | ClientAimLayoutMessage
   | ClientStatsMessage;
 
 export type ServerMessage =
@@ -164,6 +168,7 @@ export type ClientRejoinMessage = z.infer<typeof ClientRejoinMessageSchema>;
 export type ClientLogMessage = z.infer<typeof ClientLogMessageSchema>;
 export type ClientHashMessage = z.infer<typeof ClientHashSchema>;
 export type ClientInputModeMessage = z.infer<typeof ClientInputModeSchema>;
+export type ClientAimLayoutMessage = z.infer<typeof ClientAimLayoutSchema>;
 export type ClientDeathMessage = z.infer<typeof ClientDeathSchema>;
 export type ClientStatsMessage = z.infer<typeof ClientStatsSchema>;
 
@@ -243,6 +248,9 @@ export const GameInfoSchema = z.object({
   startCountdownEndsAt: z.number().optional(),
   startCountdownByHost: z.boolean().optional(),
   startCountdownStarter: z.string().optional(),
+  // terron 04.10: кто может убирать честных ботов из этого лобби — первый
+  // зашедший человек (см. KickFairBotIntentSchema). Нет ботов — нет поля.
+  fairBotCommanderClientID: z.string().optional(),
 });
 
 export const PublicGameInfoSchema = z.object({
@@ -663,12 +671,33 @@ export const CancelStartIntentSchema = z.object({
   type: z.literal("cancel_start"),
 });
 
+// terron 04.10: ЧЕСТНЫХ БОТОВ ИЗ СОБЫТИЙНОГО ЛОББИ МОЖНО УБРАТЬ (жалобы беты
+// «боты слишком сильные»). Право — у ПЕРВОГО зашедшего в лобби человека (ушёл —
+// переходит к следующему по порядку входа), проверяет сервер. До старта матча
+// бот просто вычёркивается из GameConfig.fairBots, в симуляцию интент не идёт.
+export const KickFairBotIntentSchema = z.object({
+  type: z.literal("kick_fair_bot"),
+  bot: z.string().regex(/^[a-z_]{2,24}$/),
+});
+
 // terron: ультимейты-ПАССИВ (напр. Реваншизм) — фиксация выбора ульты без
 // постройки здания и без пуска атаки. Ядро вызывает player.chooseUltimate(unit).
 export const ChooseUltimateIntentSchema = z.object({
   type: z.literal("choose_ultimate"),
   unit: z.enum(UnitType),
 });
+
+// terron 14.10: ПОЗДНИЙ ВХОД — игрок, зашедший в уже идущий матч, кликает по
+// земле живого племени и берёт его под контроль (в фазе спавна — по пустой
+// суше, как обычный спавн). Имя и клан-тег ставит СЕРВЕР из соединения: в
+// стартовом ростере такого игрока нет, сим создаёт его из этого интента.
+export const LateJoinIntentSchema = z.object({
+  type: z.literal("late_join"),
+  tile: z.number(),
+  username: z.string().max(64).optional(),
+  clanTag: z.string().max(16).nullable().optional(),
+});
+export type LateJoinIntent = z.infer<typeof LateJoinIntentSchema>;
 
 const IntentSchema = z.discriminatedUnion("type", [
   AttackIntentSchema,
@@ -703,7 +732,9 @@ const IntentSchema = z.discriminatedUnion("type", [
   StartGameIntentSchema,
   RequestStartIntentSchema,
   CancelStartIntentSchema,
+  KickFairBotIntentSchema,
   ChooseUltimateIntentSchema,
+  LateJoinIntentSchema,
 ]);
 
 // StampedIntent = Intent with server-stamped clientID (used in turns and execution)
@@ -1028,6 +1059,14 @@ export const ClientInputModeSchema = z.object({
   mode: InputModeSchema,
 });
 
+// terron 15.10 вечер: какая схема управления у игрока (прицельный интерфейс
+// /ui). Шлётся при старте и при смене. Сервер по ней считает команды, отданные
+// из прицельной схемы (тест-кейс тестеров «100 команд»). В симуляцию не идёт.
+export const ClientAimLayoutSchema = z.object({
+  type: z.literal("aim_layout"),
+  layout: z.string().max(16),
+});
+
 export const ClientLogMessageSchema = z.object({
   type: z.literal("log"),
   severity: z.enum(LogSeverity),
@@ -1073,6 +1112,7 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
   ClientLogMessageSchema,
   ClientHashSchema,
   ClientInputModeSchema,
+  ClientAimLayoutSchema,
   ClientDeathSchema,
   ClientStatsSchema,
 ]);
@@ -1095,6 +1135,12 @@ export const PlayerRecordSchema = PlayerSchema.extend({
   // pointer-событиям матча. Сильнее UA, поэтому значок «забег с телефона»
   // рисуется по нему.
   inputMode: InputModeSchema.optional(),
+  // terron 15.10: сколько раз игрок вернулся в идущий матч новым сокетом
+  // (ставит игровой сервер; тест-кейс тестеров «свернул и вернулся»).
+  rejoins: z.number().int().nonnegative().optional(),
+  // terron 15.10 вечер: сколько команд игрок отдал из прицельной схемы
+  // управления (считает игровой сервер по приказам; тест-кейс «100 команд»).
+  aimCommands: z.number().int().nonnegative().optional(),
 });
 export type PlayerRecord = z.infer<typeof PlayerRecordSchema>;
 

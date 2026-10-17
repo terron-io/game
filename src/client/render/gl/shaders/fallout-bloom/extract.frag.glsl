@@ -61,11 +61,11 @@ void main() {
   ivec2 tc = ivec2(gl_FragCoord.xy * uTileScale);
   if (tc.x >= int(uMapSize.x) || tc.y >= int(uMapSize.y)) discard;
 
-  uint raw = texelFetch(uTileTex, tc, 0).r;
+  uint raw = texelFetch(uTileTex, mapTx(tc), 0).r;
   if ((raw & (1u << FALLOUT_BIT)) == 0u) discard;
   uint owner = raw & uint(OWNER_MASK);
 
-  float heat = texelFetch(uHeatTex, tc, 0).r;
+  float heat = texelFetch(uHeatTex, mapTx(tc), 0).r;
   vec2 tileCenter = vec2(tc) + 0.5;
 
   float speed = mix(uBroilSpeedCold, uBroilSpeedHot, heat);

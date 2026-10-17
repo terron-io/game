@@ -2,7 +2,6 @@ import { html, LitElement } from "lit";
 import { customElement, state } from "lit/decorators.js";
 import Countries from "resources/countries.json" with { type: "json" };
 import { assetUrl } from "../../../core/AssetUrls";
-import { countryName } from "../../CountryNames";
 import { EventBus } from "../../../core/EventBus";
 import {
   AllPlayers,
@@ -21,13 +20,13 @@ import { actionButton } from "../../components/ui/ActionButton";
 import "../../components/ui/Divider";
 import { uiIcon } from "../../components/ui/UiIcon";
 import { Controller } from "../../Controller";
+import { countryName } from "../../CountryNames";
 import {
   CloseViewEvent,
   MouseUpEvent,
   SwapRocketDirectionEvent,
 } from "../../InputHandler";
 import { accountSlugForClient } from "../../MatchAccounts";
-import { donateOffByMode, donateOffText } from "./DonateGate";
 import { toast } from "../../Toast";
 import {
   SendAllianceRequestIntentEvent,
@@ -47,7 +46,9 @@ import {
   renderTroops,
   translateText,
 } from "../../Utils";
+import { TSM_STYLE } from "../SettingsUi";
 import { ChatModal } from "./ChatModal";
+import { donateOffByMode, donateOffText } from "./DonateGate";
 import { EmojiTable } from "./EmojiTable";
 import "./PlayerModerationModal";
 import "./SendResourceModal";
@@ -62,6 +63,393 @@ const targetIcon = assetUrl("images/TargetIconWhite.svg");
 const startTradingIcon = assetUrl("images/TradingIconWhite.png");
 const traitorIcon = assetUrl("images/TraitorIconLightRed.svg");
 const breakAllianceIcon = assetUrl("images/TraitorIconWhite.svg");
+
+/**
+ * terron 16.10: панель игрока в виде главной (лист, чернила, квадрат, жёсткая
+ * тень) — поверх общего TSM_STYLE окон настроек. Все селекторы под `.pp-root`,
+ * чтобы не задеть вложенные send-resource-modal / player-moderation-modal
+ * (у них свой тёмный вид). Кнопки действий рисует общий actionButton с
+ * Tailwind-классами варианта — перекрашиваем их здесь по классу цвета.
+ */
+const PP_STYLE = html`<style>
+  .tsm-overlay.tsm-root.pp-root {
+    z-index: 10001;
+    overflow: auto;
+    background: rgba(43, 42, 36, 0.18);
+    pointer-events: auto;
+  }
+  .pp-root .pp-panel {
+    max-width: 400px;
+    max-height: min(90vh, calc(100vh - 32px - env(safe-area-inset-bottom)));
+  }
+  .pp-root .pp-panel.pp-traitor {
+    border-color: var(--t-red);
+    animation: ppTraitorPulse 2.4s ease-in-out infinite;
+  }
+  @keyframes ppTraitorPulse {
+    0%,
+    100% {
+      box-shadow:
+        3px 3px 0 0 rgba(168, 67, 43, 0.35),
+        0 0 0 1px rgba(168, 67, 43, 0.35);
+    }
+    50% {
+      box-shadow:
+        3px 3px 0 0 rgba(168, 67, 43, 0.55),
+        0 0 0 3px rgba(168, 67, 43, 0.45);
+    }
+  }
+  .pp-root .pp-head {
+    align-items: flex-start;
+    gap: 10px;
+    padding: 14px 12px 10px 16px;
+  }
+  .pp-root .pp-ident {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .pp-root .pp-close {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: -4px -2px 0 0;
+  }
+  .pp-root .pp-body {
+    border-top: 1px solid var(--t-line);
+    padding: 8px 16px 14px;
+    gap: 8px;
+    font: 400 14px/1.4 var(--t-body);
+    color: var(--t-ink);
+  }
+  .pp-root .pp-body > ui-divider > div,
+  .pp-root .pp-actions ui-divider > div {
+    background: var(--t-line);
+  }
+  /* identity */
+  .pp-root .pp-ident > div:first-child {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .pp-root .pp-avatar,
+  .pp-root .pp-flag {
+    width: 40px;
+    height: 40px;
+    object-fit: cover;
+    border: 1px solid var(--t-ink);
+    box-shadow: var(--t-shadow-sm);
+    background: var(--t-parchment);
+  }
+  .pp-root .pp-name {
+    margin: 0;
+    font: 600 20px/1.15 var(--t-display);
+    letter-spacing: 0.01em;
+    color: var(--t-ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pp-root .pp-chip,
+  .pp-root .pp-rel,
+  .pp-root .pp-traitor-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    font: 500 11px/1 var(--t-display);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    border: 1px solid currentColor;
+    background: var(--t-parchment);
+  }
+  .pp-root .pp-chip-nation {
+    color: #3d3f9a;
+  }
+  .pp-root .pp-chip-bot {
+    color: #6b3d8f;
+  }
+  .pp-root .pp-chip-player {
+    color: var(--t-ink-soft);
+  }
+  .pp-root .pp-rel,
+  .pp-root .pp-traitor-badge {
+    margin-top: 6px;
+    font-size: 12px;
+  }
+  .pp-root .pp-rel-hostile {
+    color: var(--t-red);
+    background: rgba(168, 67, 43, 0.08);
+  }
+  .pp-root .pp-rel-distrust {
+    color: #9a5a1c;
+    background: rgba(154, 90, 28, 0.08);
+  }
+  .pp-root .pp-rel-friendly {
+    color: var(--t-green);
+    background: rgba(63, 122, 74, 0.08);
+  }
+  .pp-root .pp-rel-neutral {
+    color: var(--t-ink-soft);
+  }
+  .pp-root .pp-traitor-badge {
+    color: var(--t-red);
+    background: rgba(168, 67, 43, 0.08);
+  }
+  .pp-root .pp-traitor-badge img {
+    filter: saturate(1.6) brightness(0.7);
+  }
+  .pp-root .pp-dot {
+    width: 4px;
+    height: 4px;
+    margin: 0 2px;
+    background: var(--t-red);
+  }
+  .pp-root .pp-traitor-time {
+    font: 600 12px/1 var(--t-mono);
+    letter-spacing: 0;
+    white-space: nowrap;
+  }
+  /* resources */
+  .pp-root .pp-res {
+    display: flex;
+    gap: 8px;
+  }
+  .pp-root .pp-res-cell {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+    border: 1px solid var(--t-ink);
+    background: var(--t-parchment);
+    box-shadow: var(--t-shadow-sm);
+  }
+  .pp-root .pp-res-ic {
+    display: inline-flex;
+    flex: 0 0 auto;
+    color: var(--t-ink);
+  }
+  .pp-root .pp-res-val {
+    font: 600 14px/1 var(--t-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--t-ink);
+  }
+  .pp-root .pp-res-lbl {
+    font: 500 11px/1 var(--t-display);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--t-ink-soft);
+    white-space: nowrap;
+  }
+  .pp-root .pp-rocket {
+    justify-content: space-between;
+    border: 1px solid var(--t-ink);
+    background: var(--t-parchment);
+    box-shadow: var(--t-shadow-sm);
+  }
+  /* stats */
+  .pp-root .pp-stat {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .pp-root .pp-stat-lbl {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font: 500 14px/1.3 var(--t-body);
+    color: var(--t-ink);
+  }
+  .pp-root .pp-stat-val {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    font: 600 13px/1 var(--t-mono);
+    color: var(--t-ink);
+    text-align: right;
+  }
+  .pp-root .pp-val-ok {
+    color: var(--t-green);
+  }
+  .pp-root .pp-val-warn {
+    color: #9a5a1c;
+  }
+  .pp-root .pp-exp {
+    padding: 3px 7px;
+    border: 1px solid currentColor;
+    background: var(--t-parchment);
+  }
+  .pp-root .pp-exp-none {
+    color: var(--t-ink);
+  }
+  .pp-root .pp-exp-red {
+    color: var(--t-red);
+  }
+  .pp-root .pp-exp-yellow {
+    color: #9a5a1c;
+  }
+  .pp-root .pp-exp-green {
+    color: var(--t-green);
+  }
+  /* alliances */
+  .pp-root .pp-all-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+  .pp-root .pp-all-title {
+    font: 500 11px/1 var(--t-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--t-ink-soft);
+  }
+  .pp-root .pp-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 20px;
+    padding: 0 6px;
+    font: 600 12px/1 var(--t-mono);
+    color: var(--t-parchment);
+    background: var(--t-ink);
+  }
+  .pp-root .pp-all-box {
+    width: 100%;
+    min-width: 0;
+    border: 1px solid var(--t-line);
+    background: var(--t-parchment);
+  }
+  .pp-root .pp-all-list {
+    max-height: 120px;
+    overflow-y: auto;
+    padding: 8px;
+    margin: 0;
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pp-root .pp-all-none {
+    padding: 0 4px;
+    color: var(--t-ink-soft);
+    font-size: 13px;
+  }
+  .pp-root .pp-ally {
+    max-width: 100%;
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 8px;
+    font: 500 13px/1.3 var(--t-body);
+    color: var(--t-ink);
+    border: 1px solid var(--t-ink-soft);
+    background: var(--t-sheet);
+  }
+  .pp-root .pp-ally span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* actions (кнопки из общего actionButton) */
+  .pp-root .pp-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pp-root .pp-actions .grid {
+    gap: 6px;
+  }
+  .pp-root .pp-actions button[type="button"] {
+    gap: 4px;
+    padding: 8px 4px;
+    color: var(--t-ink);
+    border: 1px solid var(--t-ink);
+    border-radius: 0;
+    background: var(--t-parchment);
+    box-shadow: var(--t-shadow-sm);
+  }
+  .pp-root .pp-actions button[type="button"]:hover {
+    background: rgba(43, 42, 36, 0.06);
+  }
+  .pp-root .pp-actions button[type="button"]:active {
+    box-shadow: none;
+    transform: translate(1px, 1px);
+  }
+  .pp-root .pp-actions button[type="button"]:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .pp-root .pp-actions button[type="button"] img {
+    filter: invert(1) brightness(0.25);
+  }
+  .pp-root .pp-actions button[type="button"] span {
+    font: 500 12px/1.15 var(--t-display);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    text-align: center;
+    white-space: normal;
+  }
+  .pp-root .pp-actions button[class*="text-red-400"] {
+    color: var(--t-red);
+    border-color: var(--t-red);
+  }
+  .pp-root .pp-actions button[class*="text-red-400"]:hover {
+    background: rgba(168, 67, 43, 0.08);
+  }
+  .pp-root .pp-actions button[class*="text-emerald-400"] {
+    color: var(--t-green);
+    border-color: var(--t-green);
+  }
+  .pp-root .pp-actions button[class*="text-emerald-400"]:hover {
+    background: rgba(63, 122, 74, 0.08);
+  }
+  .pp-root .pp-actions button[class*="f59e0b"] {
+    color: #8a5a10;
+    border-color: #8a5a10;
+  }
+  .pp-root .pp-actions button[class*="f59e0b"]:hover {
+    background: rgba(138, 90, 16, 0.08);
+  }
+  .pp-root .pp-actions button[class*="text-indigo-400"] {
+    color: #3d3f9a;
+    border-color: #3d3f9a;
+  }
+  .pp-root .pp-actions button[class*="text-indigo-400"]:hover {
+    background: rgba(61, 63, 154, 0.08);
+  }
+  .pp-root .pp-actions button[class*="38bdf8"] {
+    color: #1f6f93;
+    border-color: #1f6f93;
+  }
+  .pp-root .pp-actions button[class*="38bdf8"]:hover {
+    background: rgba(31, 111, 147, 0.08);
+  }
+  .pp-root .pp-clan-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 4px;
+  }
+  .pp-root .pp-clan-opt {
+    width: 100%;
+    text-align: left;
+    padding: 8px 10px;
+    font: 500 13px/1.3 var(--t-body);
+    color: var(--t-ink);
+    border: 1px solid var(--t-line);
+    background: var(--t-parchment);
+  }
+  .pp-root .pp-clan-opt:hover {
+    border-color: var(--t-ink);
+    background: rgba(43, 42, 36, 0.05);
+  }
+</style>`;
 
 @customElement("player-panel")
 export class PlayerPanel extends LitElement implements Controller {
@@ -377,40 +765,38 @@ export class PlayerPanel extends LitElement implements Controller {
       case PlayerType.Nation:
         return {
           labelKey: "player_type.nation",
-          classes: "border-indigo-400/25 bg-indigo-500/10 text-indigo-200",
+          classes: "pp-chip-nation",
           icon: "building",
         };
       case PlayerType.Bot:
         return {
           labelKey: "player_type.bot",
-          classes: "border-purple-400/25 bg-purple-500/10 text-purple-200",
+          classes: "pp-chip-bot",
           icon: "swords",
         };
       case PlayerType.Human:
       default:
         return {
           labelKey: "player_type.player",
-          classes: "border-zinc-400/20 bg-zinc-500/5 text-zinc-300",
+          classes: "pp-chip-player",
           icon: "user",
         };
     }
   }
 
   private getRelationClass(relation: Relation): string {
-    const base =
-      "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 " +
-      "shadow-[inset_0_0_8px_rgba(255,255,255,0.04)]";
+    const base = "pp-rel";
 
     switch (relation) {
       case Relation.Hostile:
-        return `${base} border-red-400/30 bg-red-500/10 text-red-200`;
+        return `${base} pp-rel-hostile`;
       case Relation.Distrustful:
-        return `${base} border-red-300/40 bg-red-300/10 text-red-300`;
+        return `${base} pp-rel-distrust`;
       case Relation.Friendly:
-        return `${base} border-emerald-400/30 bg-emerald-500/10 text-emerald-200`;
+        return `${base} pp-rel-friendly`;
       case Relation.Neutral:
       default:
-        return `${base} border-zinc-400/30 bg-zinc-500/10 text-zinc-200`;
+        return `${base} pp-rel-neutral`;
     }
   }
 
@@ -429,11 +815,11 @@ export class PlayerPanel extends LitElement implements Controller {
   }
 
   private getExpiryColorClass(seconds: number | null): string {
-    if (seconds === null) return "text-white"; // Default color
+    if (seconds === null) return "pp-exp-none"; // Default color
 
-    if (seconds <= 30) return "text-red-400"; // Last 30 seconds: Red
-    if (seconds <= 60) return "text-yellow-400"; // Last 60 seconds: Yellow
-    return "text-emerald-400"; // More than 60 seconds: Green
+    if (seconds <= 30) return "pp-exp-red"; // Last 30 seconds: Red
+    if (seconds <= 60) return "pp-exp-yellow"; // Last 60 seconds: Yellow
+    return "pp-exp-green"; // More than 60 seconds: Green
   }
 
   private getTraitorRemainingSeconds(player: PlayerView): number | null {
@@ -448,29 +834,19 @@ export class PlayerPanel extends LitElement implements Controller {
     const secs = this.getTraitorRemainingSeconds(other);
     const label = secs !== null ? renderDuration(secs) : null;
     const dotCls =
-      secs !== null
-        ? `mx-1 size-1 rounded-full bg-red-400/70 ${secs <= 10 ? "animate-pulse" : ""}`
-        : "";
+      secs !== null ? `pp-dot ${secs <= 10 ? "animate-pulse" : ""}` : "";
 
     return html`
       <div class="mt-1" role="status" aria-live="polite" aria-atomic="true">
         <span
-          class="inline-flex items-center gap-2 rounded-full border border-red-400/30
-            bg-red-500/10 px-2.5 py-0.5 text-sm font-semibold text-red-200
-            shadow-[inset_0_0_8px_rgba(239,68,68,0.12)]"
+          class="pp-traitor-badge"
           title=${translateText("player_panel.traitor")}
         >
           <img src=${traitorIcon} alt="" aria-hidden="true" class="size-4.5" />
-          <span class="tracking-tight"
-            >${translateText("player_panel.traitor")}</span
-          >
+          <span>${translateText("player_panel.traitor")}</span>
           ${label
             ? html`<span class=${dotCls}></span>
-                <span
-                  class="tabular-nums font-bold text-red-100 whitespace-nowrap text-sm"
-                >
-                  ${label}
-                </span>`
+                <span class="pp-traitor-time"> ${label} </span>`
             : ""}
         </span>
       </div>
@@ -569,11 +945,11 @@ export class PlayerPanel extends LitElement implements Controller {
         })}
       </div>
       ${this.showInviteMenu
-        ? html`<div class="mt-1 flex flex-col gap-1">
+        ? html`<div class="pp-clan-list">
             ${this.myLeaderClans.map((c) => {
               const b = bracketPair(c.bracket);
               return html`<button
-                class="w-full text-left px-3 py-2 rounded bg-white/10 hover:bg-white/20 text-white text-sm"
+                class="pp-clan-opt"
                 @click=${() => this.sendClanInvite(other, c.tag)}
               >
                 ${b.l}${c.tag}${b.r} ${c.name}
@@ -597,7 +973,7 @@ export class PlayerPanel extends LitElement implements Controller {
 
     return html`
       <div class="mt-1">
-        <span class="text-sm font-semibold ${cls}">${name}</span>
+        <span class=${cls}>${name}</span>
       </div>
     `;
   }
@@ -619,7 +995,7 @@ export class PlayerPanel extends LitElement implements Controller {
     return html`<img
       src=${src}
       alt=""
-      class="h-10 w-10 rounded-lg object-cover bg-zinc-800 ring-1 ring-white/10"
+      class="pp-avatar"
       @error=${(e: Event) => {
         const img = e.target as HTMLImageElement;
         if (img.src !== fallback) img.src = fallback;
@@ -646,7 +1022,7 @@ export class PlayerPanel extends LitElement implements Controller {
           ? html`<img
               src=${assetUrl(`flags/${encodeURIComponent(flagCode)}.svg`)}
               alt=${country ? countryName(country) : "Flag"}
-              class="h-10 w-10 rounded-full object-cover"
+              class="pp-flag"
               @error=${(e: Event) => {
                 (e.target as HTMLImageElement).style.display = "none";
               }}
@@ -654,16 +1030,13 @@ export class PlayerPanel extends LitElement implements Controller {
           : ""}
 
         <div class="flex-1 min-w-0">
-          <h2
-            class="text-xl font-bold tracking-[-0.01em] text-zinc-50 truncate"
-            title=${other.displayName()}
-          >
+          <h2 class="pp-name" title=${other.displayName()}>
             ${other.displayName()}
           </h2>
         </div>
         ${chip
           ? html`<span
-              class=${`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-semibold ${chip.classes}`}
+              class=${`pp-chip ${chip.classes}`}
               role="status"
               aria-label=${translateText(chip.labelKey)}
               title=${translateText(chip.labelKey)}
@@ -671,9 +1044,7 @@ export class PlayerPanel extends LitElement implements Controller {
               <span aria-hidden="true" class="leading-none inline-flex"
                 >${uiIcon(chip.icon, 13)}</span
               >
-              <span class="tracking-tight"
-                >${translateText(chip.labelKey)}</span
-              >
+              <span>${translateText(chip.labelKey)}</span>
             </span>`
           : html``}
       </div>
@@ -684,33 +1055,25 @@ export class PlayerPanel extends LitElement implements Controller {
 
   private renderResources(other: PlayerView) {
     return html`
-      <div class="mb-1 flex justify-between gap-2">
-        <div
-          class="inline-flex items-center gap-1.5 rounded-lg bg-white/4 px-3 py-1.5 shrink-0
-                    text-white w-35"
-        >
-          <span class="mr-0.5 inline-flex">${uiIcon("coins", 14)}</span>
-          <span translate="no" class="tabular-nums w-[5ch] font-semibold">
+      <div class="pp-res">
+        <div class="pp-res-cell">
+          <span class="pp-res-ic">${uiIcon("coins", 14)}</span>
+          <span translate="no" class="pp-res-val">
             ${this.g.statsHiddenFor(other)
               ? "???"
               : renderNumber(other.gold() || 0)}
           </span>
-          <span class="text-zinc-200 whitespace-nowrap">
-            ${translateText("player_panel.gold")}</span
-          >
+          <span class="pp-res-lbl"> ${translateText("player_panel.gold")}</span>
         </div>
 
-        <div
-          class="inline-flex items-center gap-1.5 rounded-lg bg-white/4 px-3 py-1.5
-                    text-white w-35 shrink-0"
-        >
-          <span class="mr-0.5 inline-flex">${uiIcon("shield", 14)}</span>
-          <span translate="no" class="tabular-nums w-[5ch] font-semibold">
+        <div class="pp-res-cell">
+          <span class="pp-res-ic">${uiIcon("shield", 14)}</span>
+          <span translate="no" class="pp-res-val">
             ${this.g.statsHiddenFor(other)
               ? "???"
               : renderTroops(other.troops() || 0)}
           </span>
-          <span class="text-zinc-200 whitespace-nowrap">
+          <span class="pp-res-lbl">
             ${translateText("player_panel.troops")}</span
           >
         </div>
@@ -722,20 +1085,20 @@ export class PlayerPanel extends LitElement implements Controller {
     return html`
       <ui-divider></ui-divider>
       <button
-        class="flex w-full items-center justify-between rounded-xl bg-white/5 px-3 py-2 text-left text-white hover:bg-white/8 active:scale-[0.995] transition"
+        class="tsm-row pp-rocket"
         @click=${(e: Event) => this.handleToggleRocketDirection(e)}
       >
-        <div class="flex flex-col">
-          <span class="text-sm font-semibold tracking-tight">
+        <div class="tsm-txt">
+          <div class="tsm-lbl">
             ${translateText("player_panel.flip_rocket_trajectory")}
-          </span>
-          <span class="text-xs text-zinc-300" translate="no">
+          </div>
+          <div class="tsm-desc" translate="no">
             ${this.uiState.rocketDirectionUp
               ? translateText("player_panel.arc_up")
               : translateText("player_panel.arc_down")}
-          </span>
+          </div>
         </div>
-        <span class="inline-flex" aria-hidden="true"
+        <span class="pp-res-ic" aria-hidden="true"
           >${uiIcon("shuffle", 18)}</span
         >
       </button>
@@ -745,38 +1108,30 @@ export class PlayerPanel extends LitElement implements Controller {
   private renderStats(other: PlayerView, my: PlayerView) {
     return html`
       <!-- Betrayals -->
-      <div class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
-        <div
-          class="flex items-center gap-2 text-[15px] font-medium text-zinc-100 leading-snug"
-        >
-          <span aria-hidden="true" class="inline-flex"
+      <div class="pp-stat">
+        <div class="pp-stat-lbl">
+          <span aria-hidden="true" class="pp-res-ic"
             >${uiIcon("alert", 15)}</span
           >
           <span>${translateText("player_panel.betrayals")}</span>
         </div>
-        <div class="text-right text-[14px] font-semibold text-zinc-200">
-          ${other.betrayals()}
-        </div>
+        <div class="pp-stat-val">${other.betrayals()}</div>
       </div>
 
       <!-- Trading / Embargo -->
-      <div class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
-        <div
-          class="flex items-center gap-2 text-[15px] font-medium text-zinc-100 leading-snug"
-        >
-          <span aria-hidden="true" class="inline-flex"
+      <div class="pp-stat">
+        <div class="pp-stat-lbl">
+          <span aria-hidden="true" class="pp-res-ic"
             >${uiIcon("anchor", 15)}</span
           >
           <span>${translateText("player_panel.trading")}</span>
         </div>
-        <div
-          class="flex items-center justify-end gap-2 text-[14px] font-semibold"
-        >
+        <div class="pp-stat-val">
           ${other.hasEmbargoAgainst(my)
-            ? html`<span class="text-amber-400"
+            ? html`<span class="pp-val-warn"
                 >${translateText("player_panel.stopped")}</span
               >`
-            : html`<span class="text-blue-400"
+            : html`<span class="pp-val-ok"
                 >${translateText("player_panel.active")}</span
               >`}
         </div>
@@ -794,46 +1149,29 @@ export class PlayerPanel extends LitElement implements Controller {
 
     return html`
       <div class="select-none">
-        <div class="flex items-center justify-between mb-2">
-          <div
-            id="alliances-title"
-            class="text-[15px] font-medium text-zinc-200"
-          >
+        <div class="pp-all-head">
+          <div id="alliances-title" class="pp-all-title">
             ${translateText("player_panel.alliances")}
           </div>
-          <span
-            aria-labelledby="alliances-title"
-            class="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-[10px]
-                 text-[12px] text-zinc-100 bg-white/10 border border-white/20"
-          >
+          <span aria-labelledby="alliances-title" class="pp-count">
             ${allies.length}
           </span>
         </div>
 
-        <div
-          class="rounded-lg bg-zinc-800/70 ring-1 ring-zinc-700/60 w-full min-w-0"
-        >
+        <div class="pp-all-box">
           <ul
-            class="max-h-30 overflow-y-auto p-2
-                 flex flex-wrap gap-1.5
-                 scrollbar-thin scrollbar-thumb-zinc-600 hover:scrollbar-thumb-zinc-500 scrollbar-track-zinc-800"
+            class="pp-all-list"
             role="list"
             aria-labelledby="alliances-title"
             translate="no"
           >
             ${alliesSorted.length === 0
-              ? html`<li class="text-zinc-400 text-[14px] px-1">
+              ? html`<li class="pp-all-none">
                   ${translateText("common.none")}
                 </li>`
               : alliesSorted.map(
                   (p) =>
-                    html`<li
-                      class="max-w-full inline-flex items-center gap-1.5
-                             rounded-md border border-white/10 bg-white/5
-                             px-2.5 py-1 text-[14px] text-zinc-100
-                             hover:bg-white/8 active:scale-[0.99] transition"
-                      title=${p.displayName()}
-                    >
+                    html`<li class="pp-ally" title=${p.displayName()}>
                       <span class="truncate">${p.displayName()}</span>
                     </li>`,
                 )}
@@ -846,13 +1184,13 @@ export class PlayerPanel extends LitElement implements Controller {
   private renderAllianceExpiry() {
     if (this.allianceExpiryText === null) return html``;
     return html`
-      <div class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-base">
-        <div class="font-semibold text-zinc-300">
+      <div class="pp-stat">
+        <div class="pp-stat-lbl">
           ${translateText("player_panel.alliance_time_remaining")}
         </div>
-        <div class="text-right font-semibold">
+        <div class="pp-stat-val">
           <span
-            class="inline-flex items-center rounded-full px-2 py-0.5 text-[14px] font-bold ${this.getExpiryColorClass(
+            class="pp-exp ${this.getExpiryColorClass(
               this.allianceExpirySeconds,
             )}"
             >${this.allianceExpiryText}</span
@@ -886,7 +1224,7 @@ export class PlayerPanel extends LitElement implements Controller {
     const canEmbargo = this.actions?.interaction?.canEmbargo;
 
     return html`
-      <div class="flex flex-col gap-2.5">
+      <div class="pp-actions">
         <div class="grid auto-cols-fr grid-flow-col gap-1">
           ${actionButton({
             onClick: (e: MouseEvent) => this.handleChat(e, my, other),
@@ -1063,140 +1401,95 @@ export class PlayerPanel extends LitElement implements Controller {
     const myTroopsNum = Number(my.troops());
 
     return html`
-      <style>
-        /* Soft glowing ring animation for traitors */
-        .traitor-ring {
-          border-radius: 1rem;
-          box-shadow:
-            0 0 0 2px rgba(239, 68, 68, 0.34),
-            0 0 12px 4px rgba(239, 68, 68, 0.22),
-            inset 0 0 14px rgba(239, 68, 68, 0.13);
-          animation: glowPulse 2.4s ease-in-out infinite;
-        }
-        @keyframes glowPulse {
-          0%,
-          100% {
-            box-shadow:
-              0 0 0 2px rgba(239, 68, 68, 0.22),
-              0 0 8px 2px rgba(239, 68, 68, 0.15),
-              inset 0 0 8px rgba(239, 68, 68, 0.07);
-          }
-          50% {
-            box-shadow:
-              0 0 0 4px rgba(239, 68, 68, 0.38),
-              0 0 18px 6px rgba(239, 68, 68, 0.26),
-              inset 0 0 18px rgba(239, 68, 68, 0.15);
-          }
-        }
-      </style>
+      ${TSM_STYLE} ${PP_STYLE}
 
       <div
-        class="fixed inset-0 z-10001 flex items-center justify-center overflow-auto
-               bg-black/15 backdrop-brightness-110 pointer-events-auto"
+        class="tsm-overlay tsm-root pp-root"
         @contextmenu=${(e: MouseEvent) => e.preventDefault()}
         @wheel=${(e: MouseEvent) => e.stopPropagation()}
         @click=${() => this.hide()}
       >
         <div
-          class="pointer-events-auto max-h-[90vh] min-w-75 max-w-100 px-4 py-2"
+          class=${`tsm-panel pp-panel ${other.isTraitor() ? "pp-traitor" : ""}`}
           @click=${(e: MouseEvent) => e.stopPropagation()}
         >
-          <div class="relative">
-            <div
-              class="absolute inset-2 -z-10 rounded-2xl bg-black/25 backdrop-blur-[2px]"
-            ></div>
-            <div
-              class=${`relative w-full bg-zinc-900/95 rounded-2xl text-zinc-100 shadow-2xl shadow-black/50
-                 ${other.isTraitor() ? "traitor-ring" : "ring-1 ring-white/5"}`}
+          <div class="tsm-head pp-head">
+            <!-- Identity (flag, name, type, traitor, relation) -->
+            <div class="pp-ident">${this.renderIdentityRow(other, my)}</div>
+            <button
+              @click=${this.handleClose}
+              class="tsm-close pp-close"
+              aria-label=${translateText("common.close") || "Close"}
+              title=${translateText("common.close") || "Close"}
             >
-              <div class="overflow-visible">
-                <div
-                  class="overflow-auto [-webkit-overflow-scrolling:touch] resize-y max-h-[calc(100vh-120px-env(safe-area-inset-bottom))]"
-                >
-                  <div class="sticky top-0 z-20 flex justify-end p-2">
-                    <button
-                      @click=${this.handleClose}
-                      class="absolute right-3 top-3 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-zinc-700 text-white shadow-sm hover:bg-red-500 transition-colors"
-                      aria-label=${translateText("common.close") || "Close"}
-                      title=${translateText("common.close") || "Close"}
-                    >
-                      ${uiIcon("x", 16)}
-                    </button>
-                  </div>
+              ${uiIcon("x", 18)}
+            </button>
+          </div>
 
-                  <div
-                    class="p-6 flex flex-col gap-2 font-sans antialiased text-[14.5px] leading-relaxed"
-                  >
-                    <!-- Identity (flag, name, type, traitor, relation) -->
-                    <div class="mb-1">${this.renderIdentityRow(other, my)}</div>
+          <div class="tsm-body pp-body">
+            ${this.sendTarget
+              ? html`
+                  <send-resource-modal
+                    .open=${this.sendMode !== "none"}
+                    .mode=${this.sendMode}
+                    .total=${this.sendMode === "troops"
+                      ? myTroopsNum
+                      : myGoldNum}
+                    .uiState=${this.uiState}
+                    .myPlayer=${my}
+                    .target=${this.sendTarget}
+                    .gameView=${this.g}
+                    .eventBus=${this.eventBus}
+                    .format=${this.sendMode === "troops"
+                      ? renderTroops
+                      : renderNumber}
+                    @confirm=${this.confirmSend}
+                    @close=${this.closeSend}
+                  ></send-resource-modal>
+                `
+              : ""}
+            ${this.moderationTarget
+              ? html`
+                  <player-moderation-modal
+                    .open=${true}
+                    .myPlayer=${my}
+                    .target=${this.moderationTarget}
+                    .eventBus=${this.eventBus}
+                    .isAdmin=${this.isAdminRole}
+                    .alreadyKicked=${this.kickedPlayerIDs.has(
+                      String(this.moderationTarget.id()),
+                    )}
+                    @close=${this.closeModeration}
+                    @kicked=${this.handleModerationKicked}
+                  ></player-moderation-modal>
+                `
+              : ""}
 
-                    ${this.sendTarget
-                      ? html`
-                          <send-resource-modal
-                            .open=${this.sendMode !== "none"}
-                            .mode=${this.sendMode}
-                            .total=${this.sendMode === "troops"
-                              ? myTroopsNum
-                              : myGoldNum}
-                            .uiState=${this.uiState}
-                            .myPlayer=${my}
-                            .target=${this.sendTarget}
-                            .gameView=${this.g}
-                            .eventBus=${this.eventBus}
-                            .format=${this.sendMode === "troops"
-                              ? renderTroops
-                              : renderNumber}
-                            @confirm=${this.confirmSend}
-                            @close=${this.closeSend}
-                          ></send-resource-modal>
-                        `
-                      : ""}
-                    ${this.moderationTarget
-                      ? html`
-                          <player-moderation-modal
-                            .open=${true}
-                            .myPlayer=${my}
-                            .target=${this.moderationTarget}
-                            .eventBus=${this.eventBus}
-                            .isAdmin=${this.isAdminRole}
-                            .alreadyKicked=${this.kickedPlayerIDs.has(
-                              String(this.moderationTarget.id()),
-                            )}
-                            @close=${this.closeModeration}
-                            @kicked=${this.handleModerationKicked}
-                          ></player-moderation-modal>
-                        `
-                      : ""}
+            <ui-divider></ui-divider>
 
-                    <ui-divider></ui-divider>
+            <!-- Resources -->
+            ${this.renderResources(other)}
 
-                    <!-- Resources -->
-                    ${this.renderResources(other)}
+            <!-- Rocket direction toggle -->
+            ${other === my ? this.renderRocketDirectionToggle() : ""}
 
-                    <!-- Rocket direction toggle -->
-                    ${other === my ? this.renderRocketDirectionToggle() : ""}
+            <ui-divider></ui-divider>
 
-                    <ui-divider></ui-divider>
+            <!-- Stats: betrayals / trading -->
+            ${this.renderStats(other, my)}
 
-                    <!-- Stats: betrayals / trading -->
-                    ${this.renderStats(other, my)}
+            <ui-divider></ui-divider>
 
-                    <ui-divider></ui-divider>
+            <!-- Alliances list -->
+            ${this.renderAlliances(other)}
 
-                    <!-- Alliances list -->
-                    ${this.renderAlliances(other)}
+            <!-- Alliance time remaining -->
+            ${this.renderAllianceExpiry()}
 
-                    <!-- Alliance time remaining -->
-                    ${this.renderAllianceExpiry()}
+            <ui-divider></ui-divider>
 
-                    <ui-divider></ui-divider>
-
-                    <!-- Actions -->
-                    ${this.renderActions(my, other)}
-                  </div>
-                </div>
-              </div>
-            </div>
+            <!-- Actions -->
+            ${this.renderActions(my, other)}
           </div>
         </div>
       </div>

@@ -69,7 +69,16 @@ export class AttackingTroopsController implements Controller {
   private inFlightRequest = false;
   private alternateView = false;
   /** Reused buffer pushed to the view each frame. */
-  private labelBuf: AttackTroopLabel[] = [];
+  private readonly labelBuf: AttackTroopLabel[] = [];
+  // terron 15.10 ЛАГИ ТЕЛЕФОНОВ: подписи отдавались рендеру на КАЖДОМ кадре,
+  // и тот каждый кадр перекладывал текст. Теперь — только после тика (новые
+  // числа/кластеры) или пока подпись едет к новой точке.
+  private labelsDirty = true;
+  private labelsAnimating = false;
+  // terron 14.10 ПАМЯТЬ: объекты подписей живут между кадрами (пасс читает
+  // их по ссылке в том же кадре и не хранит). Раньше — новый массив и объект
+  // на подпись каждый кадр, пока идёт хоть одна атака.
+  private readonly labelPool: AttackTroopLabel[] = [];
 
   constructor(
     private readonly game: GameView,
@@ -81,6 +90,7 @@ export class AttackingTroopsController implements Controller {
   init() {
     this.eventBus.on(AlternateViewEvent, (e) => {
       this.alternateView = e.alternateView;
+      this.labelsDirty = true;
     });
 
     const drive = () => {
@@ -95,6 +105,7 @@ export class AttackingTroopsController implements Controller {
   }
 
   tick() {
+    this.labelsDirty = true;
     if (!this.userSettings.attackingTroopsOverlay() || this.alternateView) {
       if (this.attacks.size > 0) this.attacks.clear();
       return;
@@ -152,6 +163,7 @@ export class AttackingTroopsController implements Controller {
           if (!entry) continue;
           this.reconcileSlots(entry, positions, now);
         }
+        this.labelsDirty = true;
       })
       .catch(() => {
         // On error, hide all labels until the next successful response.
@@ -231,14 +243,18 @@ export class AttackingTroopsController implements Controller {
   private pushLabels(): void {
     if (this.alternateView || this.attacks.size === 0) {
       if (this.labelBuf.length > 0) {
-        this.labelBuf = [];
+        this.labelBuf.length = 0;
         this.view.setAttackTroopLabels(this.labelBuf);
       }
       return;
     }
 
+    if (!this.labelsDirty && !this.labelsAnimating) return;
+    this.labelsDirty = false;
+    let animating = false;
     const now = performance.now();
-    const out: AttackTroopLabel[] = [];
+    const out = this.labelBuf;
+    let n = 0;
 
     for (const entry of this.attacks.values()) {
       const r = entry.isIncoming ? INCOMING_R : OUTGOING_R;
@@ -246,20 +262,26 @@ export class AttackingTroopsController implements Controller {
       const b = entry.isIncoming ? INCOMING_B : OUTGOING_B;
       for (const slot of entry.slots) {
         const t = Math.min(1, (now - slot.startMs) / ANIM_MS);
+        if (t < 1) animating = true;
         slot.curX = slot.srcX + (slot.dstX - slot.srcX) * t;
         slot.curY = slot.srcY + (slot.dstY - slot.srcY) * t;
-        out.push({
-          x: slot.curX,
-          y: slot.curY,
-          text: entry.text,
-          colorR: r,
-          colorG: g,
-          colorB: b,
-        });
+        let l = this.labelPool[n];
+        if (l === undefined) {
+          l = { x: 0, y: 0, text: "", colorR: 0, colorG: 0, colorB: 0 };
+          this.labelPool.push(l);
+        }
+        l.x = slot.curX;
+        l.y = slot.curY;
+        l.text = entry.text;
+        l.colorR = r;
+        l.colorG = g;
+        l.colorB = b;
+        out[n++] = l;
       }
     }
 
-    this.labelBuf = out;
+    out.length = n;
+    this.labelsAnimating = animating;
     this.view.setAttackTroopLabels(out);
   }
 }

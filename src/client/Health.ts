@@ -49,6 +49,8 @@ export type HealthKind =
   //                  игрока (total≫sessions) = системный сбой входа в онлайн
   | "join_refused" // сервер ЗАКРЫЛ сокет с причиной (1002: game gone /
   //                  version mismatch / forbidden) — detail = причина сервера
+  | "android_render_gone" // terron 07.10: процесс отрисовки WebView умер, MainActivity перезапустила экран
+  | "android_review_asked" // terron 07.10: апка попросила оценку в Play по правилам сервера
   | "tab_died" // вкладка умерла БЕЗ pagehide в матче/на загрузке (OOM-kill,
   //              краш браузера) — надгробие в localStorage, репорт при
   //              СЛЕДУЮЩЕМ заходе (detail = фаза и давность)
@@ -84,6 +86,7 @@ export type HealthKind =
   //                         шейдеров и ленивых пассов от 20.07)
   | "gl_context_churn" // вкладка создала больше 3 GL-контекстов (проверка
   //                      правки утечки контекстов от 20.07; лимит браузера ~16)
+  | "gl_program_fallback" // основной шейдер не слинковался — пробовали запасной (Adreno, 04.10)
   | "gl_context_retry" // браузер отказал в контексте, но со 2-3-й попытки дал
   //                      (перезапуск GPU-процесса). Без датчика самолечение
   //                      выглядело бы как «класс ошибок исчез сам» (10.08)
@@ -221,6 +224,18 @@ export function noteGpuName(name: string): void {
 }
 
 /**
+ * terron 14.10: лимит текстур устройства и сложена ли карта (MapLayout.ts) —
+ * едут в сводку перфа матча: так видно, сколько игроков играют большие карты
+ * в сложенной раскладке и не сломалось ли у них что-то.
+ */
+let maxTexSize = 0;
+let mapFolded = false;
+export function noteMapTexture(maxTex: number, folded: boolean): void {
+  maxTexSize = maxTex;
+  mapFolded = folded;
+}
+
+/**
  * ⚠️ 01.09: разбор боевого хелса показал, что отказы шейдеров (211 сессий за
  * неделю) приходят через ОБЩИЕ приёмники — js_error и render_tick_error, — а
  * блок про устройство добавляла только модалка ошибки. Итог: по всем 211
@@ -262,6 +277,10 @@ function sendHealth(
       (kind === "perf_summary" || isMap || GPU_CLASS.test(detail))
     ) {
       meta.gpu = gpuName;
+    }
+    if (kind === "perf_summary" && maxTexSize > 0) {
+      meta.tx = maxTexSize;
+      if (mapFolded) meta.fold = 1;
     }
     const url = `${getApiBase()}/client/health`;
     const body = JSON.stringify({
@@ -406,6 +425,16 @@ export function matchContext(): Record<string, unknown> {
     if (typeof mem?.usedJSHeapSize === "number") {
       ctx.heapMb = Math.round(mem.usedJSHeapSize / 1048576);
     }
+    // terron 04.10: у Android куча в надгробиях ~47 МБ, у iOS поля нет — JS-
+    // память не виновата, смотрим на видеопамять и время в матче. Снимок
+    // рендера (бэкбуфер cw×ch, edpr, юниты, фоллаут развёрнут) — с префиксом r_.
+    const snap = (
+      window as unknown as { __terronRenderSnap?: () => Record<string, unknown> }
+    ).__terronRenderSnap;
+    if (typeof snap === "function") {
+      for (const [k, v] of Object.entries(snap())) ctx[`r_${k}`] = v;
+    }
+    ctx.upS = Math.round(performance.now() / 1000);
   } catch {
     /* контекст — необязательная приправа, без него надгробие всё равно рабочее */
   }
@@ -745,6 +774,12 @@ export function installGlobalHealthHandlers(): void {
     // Сетевой шум (офлайн, блокировщики, недоступный API у RU-провайдеров) —
     // не баги кода, для него есть отдельные датчики/ru-ban трекер.
     if (/failed to fetch|networkerror|load failed|abort/i.test(msg)) return;
+    // terron 04.10: отказы ИЗНУТРИ SDK площадки и расширений браузера — не
+    // наши баги: «Timeout 2000ms exceeded» (запросы GamePush), ошибки VK Bridge
+    // `{"error_type":"client_error"…}` («No ads», «action cannot be performed in
+    // the background»), скрипты расширений. ~2000 сессий в неделю забивали
+    // трубу, наши настоящие отказы среди них терялись.
+    if (isForeignRejection(msg)) return;
     // terron 04.09: не загрузился ЧУЖОЙ скрипт (Метрика под блокировщиком —
     // 402 сессии за 3 дня, крупнейший «класс» трубы) — это не наш баг. Свои
     // чанки (адрес с нашим хостом) по-прежнему считаем: их отказ — реальная
@@ -764,4 +799,12 @@ export function installGlobalHealthHandlers(): void {
   if (typeof memStorage === "string" && memStorage !== "") {
     reportHealth("storage_denied", memStorage.trim());
   }
+}
+
+/** terron 04.10: отказ промиса — от SDK площадки/расширения, а не от нашего кода. */
+export function isForeignRejection(msg: string): boolean {
+  if (/^Timeout \d+ms exceeded$/.test(msg)) return true;
+  if (msg.includes('"error_type":"client_error"')) return true;
+  if (/(chrome|moz|safari)-extension:\/\//.test(msg)) return true;
+  return false;
 }

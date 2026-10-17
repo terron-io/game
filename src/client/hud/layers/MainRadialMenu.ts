@@ -16,6 +16,7 @@ import { PlayerPanel } from "./PlayerPanel";
 import { RadialMenu, RadialMenuConfig } from "./RadialMenu";
 import {
   centerButtonElement,
+  centerIsBoat,
   COLORS,
   MenuElementParams,
   rootMenuElement,
@@ -25,9 +26,13 @@ const swordIcon = assetUrl("images/SwordIconWhite.svg");
 // terron: контекстные иконки центра радиалки (вода/своя территория)
 const boatIcon = assetUrl("images/BoatIconWhite.svg");
 const selfIcon = assetUrl("images/InfoIconSolidWhite.svg");
+// terron 15.10 вечер: ядерный мусор на ничьей земле — «очистка» (это та же
+// атака, захват пепла и есть зачистка; иконка — рекультивации)
+const cleanIcon = assetUrl("images/RecultivationIconWhite.svg");
 
 import { UserSettings } from "../../../core/game/UserSettings";
 import { ContextMenuEvent } from "../../InputHandler";
+import { AimRadialEvent } from "./AimControl";
 
 @customElement("main-radial-menu")
 export class MainRadialMenu extends LitElement implements Controller {
@@ -84,13 +89,20 @@ export class MainRadialMenu extends LitElement implements Controller {
 
   init() {
     this.radialMenu.init();
+    // terron 15.10: кнопка «Меню» прицельного управления — радиал в точке
+    // прицела (ульта, дипломатия, эмодзи). Мимо гейта ниже намеренно.
+    this.eventBus.on(AimRadialEvent, (event) => this.openAt(event.x, event.y));
     this.eventBus.on(ContextMenuEvent, (event) => {
-      // terron: прицельное управление — радиал по клику НЕ открываем: он
-      // раскрывается вокруг пальца и закрывает ровно ту цель, по которой
-      // целятся, а это то самое, от чего режим и уводит. Длинное нажатие на
-      // таче радиал по-прежнему открывает — там живёт дипломатия (союз,
-      // эмодзи, кик), которой в панели нет.
-      if (this.userSettings.aimControl()) return;
+      // terron 15.10 вечер (владелец: «я должен уметь пользоваться старым
+      // управлением, тап по карте всё ещё работает»): радиал по тапу открывается
+      // и в прицельных схемах. Прицел живёт отдельно — его перетаскивают.
+      this.openAt(event.x, event.y);
+    });
+  }
+
+  private openAt(x: number, y: number) {
+    {
+      const event = { x, y };
       const worldCoords = this.transformHandler.screenToWorldCoordinates(
         event.x,
         event.y,
@@ -114,7 +126,7 @@ export class MainRadialMenu extends LitElement implements Controller {
             event.y,
           );
         });
-    });
+    }
   }
 
   private async updatePlayerActions(
@@ -177,9 +189,17 @@ export class MainRadialMenu extends LitElement implements Controller {
       centerIcon = selfIcon;
       centerColor = "#475569";
       centerScale = 0.8;
-    } else if (isWaterTile) {
+    } else if (isWaterTile || centerIsBoat(params)) {
       centerIcon = boatIcon;
       centerColor = "#2a82c9";
+      centerScale = 0.8;
+    } else if (
+      !inSpawn &&
+      !this.game.owner(tile).isPlayer() &&
+      this.game.hasFallout(tile)
+    ) {
+      centerIcon = cleanIcon;
+      centerColor = "#3f7d3a";
       centerScale = 0.8;
     }
     this.radialMenu.setCenterButtonAppearance(

@@ -12,6 +12,8 @@
  * (teardown матча) → сносим свой холст и RAF. Спека: new-units/SPLIT.md
  */
 import {
+  swarmDronesForRatio,
+  swarmRadius,
   TERRON_BLOCKADE_PORT_RANGE,
   TERRON_CAPTURED_ULT_SELFDESTRUCT_TICKS,
   TERRON_INDUSTRIAL_TICKS,
@@ -37,7 +39,11 @@ import {
 import { TileRef } from "../../core/game/GameMap";
 import type { UnitView } from "../../core/game/GameView";
 import { GameView, PlayerView } from "../../core/game/GameView";
-import { splitHalfHeight, splitTShape } from "../../core/game/SplitGeometry";
+import {
+  splitArmyRatio,
+  splitHalfHeight,
+  splitTShape,
+} from "../../core/game/SplitGeometry";
 import { Controller } from "../Controller";
 import { RELOADING_TYPES, unitCooldown } from "../Cooldowns";
 import { MouseMoveEvent } from "../InputHandler";
@@ -118,6 +124,20 @@ export class SplitPreviewController implements Controller {
     requestAnimationFrame(drive);
   }
 
+  /**
+   * terron 14.10 ПАМЯТЬ/ЛАГИ: точка за краем экрана (с запасом margin). Подписи
+   * столиц и циферблаты рисовались по ВСЕЙ карте на каждом кадре, пока игрок
+   * двигает камеру — на телефоне это десятки strokeText в никуда.
+   */
+  private offScreen(x: number, y: number, margin: number): boolean {
+    return (
+      x < -margin ||
+      y < -margin ||
+      x > this.cssW + margin ||
+      y > this.cssH + margin
+    );
+  }
+
   private tilePx(): number {
     const a = this.transformHandler.worldToScreenCoordinates(new Cell(0, 0));
     const b = this.transformHandler.worldToScreenCoordinates(new Cell(1, 0));
@@ -172,10 +192,13 @@ export class SplitPreviewController implements Controller {
     // ВРЕМЕНИ, а не в тиках: пока идёт анимация, гейт «перерисовывать только
     // при изменениях» обязан пропускать каждый кадр.
     const spaceport = this.spaceportAnimating();
+    // terron 07.10: РОЙ — точки в круге налёта плавают, перерисовка каждый кадр.
+    const swarm = ghost === UnitType.SwarmStrike;
     const changed =
       resized ||
       aiming ||
       spaceport ||
+      swarm ||
       tick !== this.lastTick ||
       th.scale !== this.lastScale ||
       th.offsetX !== this.lastOffX ||
@@ -228,6 +251,7 @@ export class SplitPreviewController implements Controller {
     // terron: ПИРАТСТВО — зоны блокады (флаги) видят все; превью под курсором.
     drew = this.drawBlockadeZones(ctx) || drew;
     drew = this.drawBlockadePreview(ctx) || drew;
+    drew = this.drawSwarmPreview(ctx) || drew;
     // terron: КОСМОДРОМ — разгон (дым) и уходящая вверх ракета.
     drew = this.drawSpaceportLaunch(ctx) || drew;
     this.drewLast = drew;
@@ -427,7 +451,7 @@ export class SplitPreviewController implements Controller {
       // terron 23.08: ЗАЯВЛЕННАЯ зона (лодки ещё в пути) — только контур,
       // бегущим пунктиром и бледнее. Работающая — с заливкой. Раньше между
       // «ткнул» и «сработало» не было НИКАКОЙ обратной связи: владелец писал
-      // «нихуя не понятно, активировался скилл или нет».
+      // «ничего не понятно, активировался скилл или нет».
       if (!z.pending) {
         ctx.fillStyle = friendly
           ? "rgba(40, 120, 220, 0.16)"
@@ -581,6 +605,59 @@ export class SplitPreviewController implements Controller {
     return true;
   }
 
+  /**
+   * terron 07.10: РОЙ — гост «Налёта роя»: круг радиусом swarmRadius(N) (N — со
+   * слайдера) и N плавающих точек внутри. Дрейф — ЧИСТАЯ КОСМЕТИКА (решение
+   * владельца): настоящие точки взрыва бросает сим при касте. new-units/SWARM.md
+   */
+  private drawSwarmPreview(ctx: CanvasRenderingContext2D): boolean {
+    if (this.uiState.ghostStructure !== UnitType.SwarmStrike) return false;
+    const me = this.game.myPlayer();
+    if (!me || !me.isAlive()) return false;
+    const tsize = this.tilePx();
+    if (tsize <= 0) return false;
+    const n = swarmDronesForRatio(this.uiState.attackRatio);
+    const R = swarmRadius(n) * tsize;
+    const c = this.mousePos;
+    const t = performance.now();
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, R, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(220, 50, 40, 0.10)";
+    ctx.fill();
+    ctx.setLineDash([Math.max(4, tsize * 1.2), Math.max(3, tsize)]);
+    ctx.lineWidth = Math.max(1.5, tsize * 0.25);
+    ctx.strokeStyle = "rgba(255, 90, 70, 0.95)";
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const dot = Math.max(2.5, tsize * 0.7);
+    for (let i = 0; i < n; i++) {
+      const golden = i * 2.39996;
+      const ring = 0.2 + 0.7 * ((i * 0.618) % 1);
+      const a = golden + t * 0.0005 * (1 + (i % 3) * 0.35);
+      const r = R * ring * (0.85 + 0.15 * Math.sin(t * 0.002 + i));
+      const x = c.x + Math.cos(a) * r;
+      const y = c.y + Math.sin(a) * r;
+      ctx.beginPath();
+      ctx.arc(x, y, dot, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255, 230, 220, 0.95)";
+      ctx.fill();
+      ctx.lineWidth = Math.max(1, dot * 0.4);
+      ctx.strokeStyle = "rgba(200, 30, 20, 0.95)";
+      ctx.stroke();
+    }
+    const label = `✈ ${n}`;
+    ctx.font = `bold ${Math.max(12, tsize * 1.6)}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(255,255,255,0.95)";
+    ctx.strokeStyle = "rgba(0,0,0,0.8)";
+    ctx.lineWidth = 3;
+    ctx.strokeText(label, c.x, c.y - R - 6);
+    ctx.fillText(label, c.x, c.y - R - 6);
+    ctx.restore();
+    return true;
+  }
+
   // terron 24.08: ГОСТ-РЕЛЬСЫ (решение владельца «отображай сразу, серые»).
   // Пока висит гост станции (город/фабрика/порт/депо), рисуем серым пунктиром
   // нитки рельсов, которые построятся к соседним станциям. Предсказание — тем
@@ -654,8 +731,20 @@ export class SplitPreviewController implements Controller {
 
     // Размер флага = ТОЛЬКО от доли атаки (процента), не от абсолюта войск;
     // площадь — доля СУШИ КАРТЫ (06.08), число суши то же, что у движка.
+    // 01.10: доля — от ВСЕЙ армии (как в движке), иначе превью врёт, когда
+    // часть войск в атаках, лодках или десанте.
+    const onHand = me.troops();
+    let inFlight = 0;
+    for (const a of me.outgoingAttacks()) inFlight += Math.max(0, a.troops);
+    for (const u of me.units(UnitType.TransportShip, UnitType.AirborneAssault)) {
+      inFlight += Math.max(0, u.troops());
+    }
     const hh = splitHalfHeight(
-      this.uiState.attackRatio,
+      splitArmyRatio(
+        Math.floor(onHand * this.uiState.attackRatio),
+        onHand,
+        inFlight,
+      ),
       this.game.numLandTiles(),
     );
     const hw = Math.floor((hh * TERRON_SPLIT_ASPECT_W) / TERRON_SPLIT_ASPECT_H);
@@ -787,7 +876,7 @@ export class SplitPreviewController implements Controller {
    */
   /**
    * terron 23.08 (решение владельца): приказ ПРИНЯТ — орудие едет — значит на
-   * цели обязан стоять гост с красным отсчётом «через N тут ёбнет».
+   * цели обязан стоять гост с красным отсчётом «через N тут взорвётся».
    *
    * Раньше после клика не происходило ВИДИМО НИЧЕГО: орудие где-то ползло по
    * рельсам, а игрок не знал, принят ли приказ вообще (и был уверен, что ульта
@@ -1078,6 +1167,7 @@ export class SplitPreviewController implements Controller {
         Math.min(tsize * tiles, Math.max(24, fontPx * 3));
       const sx = p.x + off(far ? 5.2 : near);
       const sy = p.y - off(far ? 4.0 : nearY);
+      if (this.offScreen(sx, sy, fontPx * 2)) continue;
       const danger = e.kind === "danger";
       const fill = danger
         ? "#ff4d4d"
@@ -1155,6 +1245,8 @@ export class SplitPreviewController implements Controller {
         const cap = u.capturedTick();
         if (cap === null) continue;
         if (u.owner()?.ultimateChoice() === u.type()) continue; // своя выбранная
+        // terron 07.10: штаб шпионажа держит захваченные ульты — не взрываются.
+        if (u.owner()?.hasUltimate(UnitType.Espionage)) continue;
         const remaining = cap + TERRON_CAPTURED_ULT_SELFDESTRUCT_TICKS - now;
         if (remaining > 0) {
           out.push({
@@ -1343,6 +1435,7 @@ export class SplitPreviewController implements Controller {
       const sx = p.x + tsize * 0.5;
       const sy = p.y - tsize * 1.6; // над спрайтом города
       const fontPx = Math.max(11, Math.min(tsize * 1.5, 34));
+      if (this.offScreen(sx, sy, fontPx * 10)) continue;
 
       ctx.save();
       ctx.font = `700 ${fontPx}px Oswald, system-ui, sans-serif`;

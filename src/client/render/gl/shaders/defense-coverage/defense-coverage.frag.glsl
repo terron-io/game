@@ -18,7 +18,10 @@ flat in float vRange;
 out vec4 fragColor;
 
 void main() {
-  ivec2 tc = ivec2(gl_FragCoord.xy);
+  // terron 14.10: тексель FBO → тайл (раскладка карты, MapLayout.ts).
+  ivec2 tcTex = ivec2(gl_FragCoord.xy);
+  if (!txInMap(tcTex)) discard;
+  ivec2 tc = txMap(tcTex);
   if (tc.x >= int(uMapSize.x) || tc.y >= int(uMapSize.y)) discard;
 
   // Circle test in tile-integer space (matches the old per-fragment loop).
@@ -27,7 +30,7 @@ void main() {
   if (dx * dx + dy * dy > vRange * vRange) discard;
 
   // Same-owner test: only the tile's own owner's posts defend it.
-  uint owner = texelFetch(uTileTex, tc, 0).r & uint(OWNER_MASK);
+  uint owner = texelFetch(uTileTex, mapTx(tc), 0).r & uint(OWNER_MASK);
   if (owner != uint(vOwner)) discard;
 
   fragColor = vec4(1.0);

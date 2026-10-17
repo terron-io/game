@@ -18,6 +18,7 @@ import {
   Unit,
   UnitType,
 } from "../game/Game";
+import { airportLandsTroops } from "../game/AirportLevels";
 import { TileRef } from "../game/GameMap";
 import { MotionPlanRecord } from "../game/MotionPlans";
 import { AirPathFinder } from "../pathfinding/PathFinder.Air";
@@ -69,11 +70,11 @@ export class AirborneAssaultExecution implements Execution {
     }
 
     // Nearest OWN active airport to the drop point.
+    // terron 12.10: десант — только с аэропорта 2-го уровня и выше.
     const airport = findClosestBy(
       this.attacker.units(UnitType.Airport),
       (a) => this.mg.manhattanDist(a.tile(), this.dst),
-      (a) =>
-        a.isActive() && !a.isUnderConstruction() && !a.isMarkedForDeletion(),
+      airportLandsTroops,
     );
     if (airport === null) {
       this.active = false;
@@ -92,7 +93,8 @@ export class AirborneAssaultExecution implements Execution {
       .config()
       .unitInfo(UnitType.AirborneAssault)
       .cost(this.mg, this.attacker);
-    if (this.attacker.gold() < cost) {
+    // Бесплатный (Авиаштаб) летит и при долге ленд-лиза.
+    if (cost > 0n && this.attacker.gold() < cost) {
       this.active = false;
       return;
     }

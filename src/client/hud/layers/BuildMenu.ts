@@ -29,6 +29,7 @@ import {
 } from "../../Transport";
 import { UIState } from "../../UIState";
 import { renderNumber } from "../../Utils";
+import { BUILD_DESC_PARAMS } from "../../WikiNumbers";
 import { tutBlocked, tutHighlighted } from "../tutHighlight";
 const warshipIcon = assetUrl("images/BattleshipIconWhite.svg");
 const splitIcon = assetUrl("images/SplitIconWhite.svg"); // terron: каст МЕДИА
@@ -636,7 +637,7 @@ export class BuildMenu extends LitElement implements Controller {
                     >
                     <span class="build-description"
                       >${item.description &&
-                      translateText(item.description)}</span
+                      translateText(item.description, BUILD_DESC_PARAMS)}</span
                     >
                     <span class="build-cost" translate="no">
                       ${renderNumber(

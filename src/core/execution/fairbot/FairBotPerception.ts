@@ -21,6 +21,10 @@ import {
   UnitType,
 } from "../../game/Game";
 import { FairBotSignals } from "./FairBotPlaybook";
+import { neighborsInto } from "../../game/TileScratch";
+
+// Буфер соседей для обходов границы (не вложенных).
+const NB = new Int32Array(4);
 
 export class FairBotPerception {
   constructor(
@@ -70,8 +74,11 @@ export class FairBotPerception {
   landNeighbors(): Player[] {
     const me = this.me.smallID();
     const seen = new Set<Player>();
+    // terron 14.10 ПАМЯТЬ: соседи в буфер, тот же порядок (см. neighborsInto).
     for (const t of this.me.borderTiles()) {
-      for (const n of this.game.neighbors(t)) {
+      const k = neighborsInto(this.game, t, NB);
+      for (let i = 0; i < k; i++) {
+        const n = NB[i];
         if (!this.game.isLand(n)) continue;
         const oid = this.game.ownerID(n);
         if (oid === me || oid === 0) continue;
@@ -91,7 +98,9 @@ export class FairBotPerception {
     for (const t of this.me.borderTiles()) {
       border++;
       if (this.game.isShore(t)) seaFront++;
-      for (const n of this.game.neighbors(t)) {
+      const k = neighborsInto(this.game, t, NB);
+      for (let i = 0; i < k; i++) {
+        const n = NB[i];
         if (!this.game.isLand(n)) continue;
         const oid = this.game.ownerID(n);
         if (oid !== me && oid !== 0) {

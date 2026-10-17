@@ -83,23 +83,33 @@ export class AiAttackBehavior {
     const borderingPlayerSet = new Set<Player>();
     let borderHasFreeLand = false;
     let hasTerraNullius = false;
-    for (const t of this.player.borderTiles()) {
-      const ns = this.game.neighbors(t);
-      for (let i = 0; i < ns.length; i++) {
-        const n = ns[i];
-        if (!this.game.isLand(n)) continue;
-        const oid = this.game.ownerID(n);
-        if (oid === me) continue;
-        const o = this.game.playerBySmallID(oid);
-        if (o.isPlayer()) {
-          borderingPlayerSet.add(o);
-          continue;
-        }
-        hasTerraNullius = true;
-        if (!borderHasFreeLand && !this.game.hasFallout(n)) {
-          borderHasFreeLand = true;
-        }
+    // terron 14.10 ПАМЯТЬ: game.neighbors() создавал массив на КАЖДЫЙ тайл
+    // границы каждой нации каждый ход — 166 МБ мусора за две минуты матча
+    // (крупнейший источник после ников). Соседи обходятся вручную в ТОМ ЖЕ
+    // порядке, что отдавал neighbors() (верх, низ, лево, право), — порядок
+    // вставки в Set и выбор цели прежние.
+    const visit = (n: TileRef): void => {
+      if (!this.game.isLand(n)) return;
+      const oid = this.game.ownerID(n);
+      if (oid === me) return;
+      const o = this.game.playerBySmallID(oid);
+      if (o.isPlayer()) {
+        borderingPlayerSet.add(o);
+        return;
       }
+      hasTerraNullius = true;
+      if (!borderHasFreeLand && !this.game.hasFallout(n)) {
+        borderHasFreeLand = true;
+      }
+    };
+    const w = this.game.width();
+    const lastRow = (this.game.height() - 1) * w;
+    for (const t of this.player.borderTiles()) {
+      const x = t % w;
+      if (t >= w) visit(t - w);
+      if (t < lastRow) visit(t + w);
+      if (x !== 0) visit(t - 1);
+      if (x !== w - 1) visit(t + 1);
     }
     for (const n of this.player.shoreReachableNeighbors()) {
       if (n.isPlayer()) borderingPlayerSet.add(n);
@@ -620,15 +630,20 @@ export class AiAttackBehavior {
       return false;
     }
 
-    for (const tile of this.player.borderTiles()) {
-      for (const neighbor of this.game.neighbors(tile)) {
-        if (
-          this.game.isLand(neighbor) &&
-          !this.game.hasOwner(neighbor) &&
-          this.game.hasFallout(neighbor)
-        ) {
-          return true;
-        }
+    // terron 14.10 ПАМЯТЬ: без массива соседей на каждый тайл (68 МБ мусора).
+    const w = this.game.width();
+    const lastRow = (this.game.height() - 1) * w;
+    const nuked = (n: TileRef): boolean =>
+      this.game.isLand(n) && !this.game.hasOwner(n) && this.game.hasFallout(n);
+    for (const t of this.player.borderTiles()) {
+      const x = t % w;
+      if (
+        (t >= w && nuked(t - w)) ||
+        (t < lastRow && nuked(t + w)) ||
+        (x !== 0 && nuked(t - 1)) ||
+        (x !== w - 1 && nuked(t + 1))
+      ) {
+        return true;
       }
     }
     return false;
@@ -842,11 +857,20 @@ export class AiAttackBehavior {
   }
 
   private hasLandBorderWithTerraNullius(): boolean {
-    for (const border of this.player.borderTiles()) {
-      for (const neighbor of this.game.neighbors(border)) {
-        if (this.game.isLand(neighbor) && !this.game.hasOwner(neighbor)) {
-          return true;
-        }
+    // terron 14.10 ПАМЯТЬ: без массива соседей на каждый тайл.
+    const w = this.game.width();
+    const lastRow = (this.game.height() - 1) * w;
+    const free = (n: TileRef): boolean =>
+      this.game.isLand(n) && !this.game.hasOwner(n);
+    for (const t of this.player.borderTiles()) {
+      const x = t % w;
+      if (
+        (t >= w && free(t - w)) ||
+        (t < lastRow && free(t + w)) ||
+        (x !== 0 && free(t - 1)) ||
+        (x !== w - 1 && free(t + 1))
+      ) {
+        return true;
       }
     }
     return false;

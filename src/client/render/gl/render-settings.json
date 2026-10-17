@@ -173,6 +173,22 @@
         "scale": 2.0,
         "iconFill": 0.5
       },
+      "Industrial Espionage": {
+        "scale": 2.0,
+        "iconFill": 0.5
+      },
+      "Lend-Lease": {
+        "scale": 2.0,
+        "iconFill": 0.5
+      },
+      "Drone Swarm": {
+        "scale": 2.0,
+        "iconFill": 0.5
+      },
+      "Jet Drones": {
+        "scale": 2.0,
+        "iconFill": 0.5
+      },
       "Greens": {
         "scale": 2.0,
         "iconFill": 0.5

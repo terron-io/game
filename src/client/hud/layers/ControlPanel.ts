@@ -11,7 +11,11 @@ import { ClientID } from "../../../core/Schemas";
 import { Controller } from "../../Controller";
 import { AttackRatioEvent } from "../../InputHandler";
 import { UIState } from "../../UIState";
-import { renderNumber, renderTroops } from "../../Utils";
+import {
+  renderNumber,
+  renderSignedNumber,
+  renderTroops,
+} from "../../Utils";
 const goldCoinIcon = assetUrl("images/GoldCoinIcon.svg");
 const soldierIcon = assetUrl("images/SoldierIcon.svg");
 const swordIcon = assetUrl("images/SwordIcon.svg");
@@ -311,35 +315,39 @@ export class ControlPanel extends LitElement implements Controller {
               ></div>`
             : ""}
         </div>
+        <!-- terron 15.10 вечер (скрин владельца: «шрифты наплывают»): войска,
+             прирост и потолок — ОДНОЙ строкой, а не двумя слоями поверх друг
+             друга; на узкой полосе ужимается прирост, числа не наезжают. -->
         <div
-          class="absolute inset-0 flex items-center justify-between px-1.5 text-xs font-bold leading-none pointer-events-none"
+          class="absolute inset-0 flex items-center justify-between gap-1 px-1.5 text-xs font-bold leading-none pointer-events-none"
           translate="no"
         >
-          <span class="text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]"
+          <span
+            class="shrink-0 text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]"
             >${renderTroops(this._troops)}</span
           >
-          <span class="text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]"
-            >${renderTroops(this._maxTroops)}</span
-          >
-        </div>
-        <div
-          class="absolute inset-0 flex items-center justify-center gap-0.5 pointer-events-none"
-          translate="no"
-        >
-          <img
-            src=${soldierIcon}
-            alt=""
-            aria-hidden="true"
-            width="12"
-            height="12"
-            class="brightness-0 invert drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]"
-          />
           <span
-            class="text-[10px] font-bold drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)] ${this
-              ._troopRateIsIncreasing
-              ? "text-green-400"
-              : "text-orange-400"}"
-            >+${renderTroops(this.shownTroopRate)}/s</span
+            class="min-w-0 flex items-center gap-0.5 overflow-hidden whitespace-nowrap"
+          >
+            <img
+              src=${soldierIcon}
+              alt=""
+              aria-hidden="true"
+              width="12"
+              height="12"
+              class="shrink-0 brightness-0 invert drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]"
+            />
+            <span
+              class="truncate text-[10px] font-bold drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)] ${this
+                ._troopRateIsIncreasing
+                ? "text-green-400"
+                : "text-orange-400"}"
+              >+${renderTroops(this.shownTroopRate)}/s</span
+            >
+          </span>
+          <span
+            class="shrink-0 text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]"
+            >${renderTroops(this._maxTroops)}</span
           >
         </div>
       </div>
@@ -448,7 +456,10 @@ export class ControlPanel extends LitElement implements Controller {
               )
             : ""}
           <img src=${goldCoinIcon} width="13" height="13" class="shrink-0" />
-          <span class="tabular-nums">${renderNumber(this._gold)}</span>
+          <span
+            class="tabular-nums ${this._gold < 0n ? "text-red-400" : ""}"
+            >${renderSignedNumber(this._gold)}</span
+          >
         </div>
       </div>
       <!-- Row 2: attack ratio | slider. terron: цвет по риску — attackRatioTone(). -->
@@ -506,7 +517,9 @@ export class ControlPanel extends LitElement implements Controller {
               )
             : ""}
           <img src=${goldCoinIcon} width="13" height="13" />
-          <span class="px-0.5">${renderNumber(this._gold)}</span>
+          <span class="px-0.5 ${this._gold < 0n ? "text-red-400" : ""}"
+            >${renderSignedNumber(this._gold)}</span
+          >
         </div>
         <!-- Troop bar -->
         <div class="w-[40%] shrink-0 flex items-center">

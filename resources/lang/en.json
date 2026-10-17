@@ -804,7 +804,7 @@
   },
   "air_assault": {
     "title": "Airborne assault",
-    "desc": "Drops troops from your nearest airport onto this tile. 50% die on landing; the beachhead holds ~30s — link it to your front or it's lost. SAMs shoot it down."
+    "desc": "Drops troops from your nearest level-2 airport onto this tile. 50% die on landing; the beachhead holds ~30s — link it to your front or it's lost. SAMs shoot it down."
   },
   "unit_type": {
     "boat": "Boat",
@@ -843,6 +843,8 @@
     "victory_banner": "Victory Banner",
     "peace_palace": "Palace of Nations",
     "pact": "Pact",
+    "espionage": "Industrial Espionage",
+    "spy": "Spy",
     "greens": "The Greens",
     "catastrophe": "It's a Catastrophe!",
     "nuclear_plant": "Nuclear Power",
@@ -872,7 +874,14 @@
     "walking_city": "Walking City",
     "city_transfer": "Relocation",
     "terraforming": "Terraforming",
-    "terra_flood": "Flood"
+    "terra_flood": "Flood",
+    "lend_lease": "Lend-Lease",
+    "drone_swarm": "Drone Swarm",
+    "swarm_strike": "Swarm strike",
+    "jet_drones": "Jet Drones",
+    "jet_drone": "Jet drone",
+    "recruitment": "Recruitment",
+    "history_textbooks": "History Textbooks"
   },
   "user_setting": {
     "title": "Settings",
@@ -1014,8 +1023,6 @@
     "name_cull_desc": "Hide names smaller than this size",
     "colored_names_label": "Name color",
     "colored_names_desc": "Show player names in their player color or in black",
-    "colored": "Colored",
-    "black": "Black",
     "section_structure_icons": "Structure Icons",
     "classic_icons_label": "Classic icons",
     "classic_icons_desc": "Lighter outline with near-black interior",
@@ -1029,8 +1036,7 @@
     "rail_distance_label": "Train track draw distance",
     "rail_distance_desc": "How far zoomed out train tracks remain visible",
     "section_effects": "Effects",
-    "reset_label": "Reset to defaults",
-    "reset_desc": "Clear all graphics overrides"
+    "reset_label": "Reset to defaults"
   },
   "chat": {
     "title": "Quick Chat",
@@ -1134,8 +1140,8 @@
       "defense_post": "Increases defenses of nearby borders",
       "city": "Increases max population",
       "factory": "Creates railroads and spawns trains",
-      "airport": "Sends aircraft to generate gold and deploy troops",
-      "suicide_drone": "Kamikaze drone from your nearest airport: flies to the target tile and explodes (½ the price of an atom bomb, ⅓ the blast). SAMs shoot it down.",
+      "airport": "Trade flights to airports; from level {airport_landing_lvl} — airborne drops, from level {airport_drone_lvl} — drones. A level raises each plane's cargo, not the number of planes.",
+      "suicide_drone": "Kamikaze drone from your nearest level-{airport_drone_lvl} airport: flies to the target tile and explodes (½ the price of an atom bomb, ⅓ the blast). SAMs shoot it down.",
       "ministry_of_truth": "Spire that drains population from hostile lands around it. You can build a second one — stronger (×1.5 effect) but twice the cost.",
       "fortifications": "Defense posts cost −20%, gain +20% effectiveness and radius, and quietly auto-seize hostile land around them (no attack alert). The HQ is itself a bunker (×2 radius). Upgrading (up to lvl 3): +25% radius for ALL bunkers per level.",
       "central_bank": "Your trade ships cannot be intercepted; your planes pay no flyover fees",
@@ -1147,7 +1153,7 @@
       "revanchism": "The monument remembers your peak territory. As you lose land from that peak, conquest of your country SLOWS DOWN — {revanchism_slow_lvl1}x slower at total loss, up to {revanchism_slow_max}x at monument level {revanchism_max_level} (+{revanchism_per_level_pct}% per level). No effect while at your peak. Lose the monument and the next one is born upgraded. Plus revenge: YOUR attacks against whoever struck you first are {revanchism_revenge_pct}% more effective.",
       "our_sky": "The HQ is itself a giant SAM (intercept radius ×5), and all your SAMs reload twice as fast. While it stands, you can cast «The Sky Is Ours» from it.",
       "satellite_strike": "Places a second building on your land — the launcher. It assembles for a minute (everyone is warned and can raze it), then the rocket flies: every enemy is blinded by fog of war for 60 seconds. Your team is spared.",
-      "closed_country": "Everyone else sees '???' instead of your troops, gold and attack sizes — on the map, in the leaderboard and in the player panel. Your team keeps its sight.",
+      "closed_country": "Everyone except your team and allies sees '???' instead of your troops, gold and attack sizes — on the map, in the leaderboard and in the player panel. Your buildings and units are hidden from them; missiles in flight stay visible.",
       "piracy": "All your warships are pirate boats: twice as fast, a flat 100K each (one every 5s), half the firepower, 200 HP. Landings only from your ports — but SILENT: no alarm, no trail, invisible until close to shore.",
       "blockade": "(5M + boats) pick a spot in the ocean within range of your port — your pirate boats sail there (the attack slider sets how many), and a flag-shaped zone rises that other nations' ships route around. More boats — bigger flag.",
       "pride": "The further you lag behind the leader in territory, the faster your population and gold grow — up to ×2 for the very last. The leader gets nothing. The HQ itself is the cheapest in the game (1M).",
@@ -1159,6 +1165,8 @@
       "victory_banner": "Every capital you hold — yours and captured — pays ×10; captured capitals stay capitals, their former owners cannot found a new one, and your attacks against each such victim are 50% more effective. Lose a capital, lose its bonus; lose the HQ, lose everything.",
       "peace_palace": "Whoever betrays you stays a traitor for 60 seconds instead of 30, and nations always accept your alliance requests (up to 2 nation alliances at once).",
       "pact": "(15M) a forced 5-minute alliance with a living player's country. Symmetric: neither side can attack; attacks under way roll on. One target at a time; the victim can only break it as a traitor.",
+      "espionage": "While it stands, captured enemy ultimates don't self-destruct — their passives keep working.",
+      "spy": "(5M) aim at another player's country — you steal the active ability of their ultimate for ONE use: free if the cast costs no more than the Spy, otherwise you pay the difference. Use it and you can steal again. Works while your Espionage HQ stands.",
       "greens": "Nuclear weapons are off-limits to you — even from captured silos. In exchange: silos house people like cities, growth +30%, income −10%, radiation retreats from your borders, and burnt land costs 5x fewer troops to retake. Anyone whose nuke detonates gets a civilian airliner from your HQ carrying an income fine of up to −30% — it cannot be shot down; the only answer is to raze the HQ while it flies.",
       "catastrophe": "(5M) aim at any country — its income drops 10% for 2 minutes. Stacks with the nuke penalty into one shared −30% cap: a cast for peaceful rich neighbours. Troop growth is untouched — the victim keeps a growing army with no money and is pushed to attack.",
       "nuclear_plant": "Nukes cost you 30% less and burnt land takes 3x fewer troops to retake — fresh craters become your invasion corridor. Lose the plant in any way and a hydrogen-scale blast levels the site a minute later.",
@@ -1185,7 +1193,14 @@
       "walking_city": "Your buildings can walk. The Relocation cast moves buildings from a zone to a new spot.",
       "city_transfer": "Pick a zone (size = troop slider, up to 30% spent), then a destination. Buildings walk there at 1 tile/sec and keep working on the way. Ports walk along the coast.",
       "terraforming": "While the HQ stands, BOTH ordinary nukes and the MIRV are replaced by three missiles: flood, landfill and a plain nuclear strike. Launched from a missile silo.",
-      "terra_flood": "Land inside the crater becomes water FOREVER — cut isthmuses and sink buildings with the ground. Launched from a missile silo; SAMs intercept it."
+      "terra_flood": "Land inside the crater becomes water FOREVER — cut isthmuses and sink buildings with the ground. Launched from a missile silo; SAMs intercept it.",
+      "lend_lease": "Everything is {lend_lease_pct}% cheaper. Buildings on credit: 1/{lend_lease_parts} now, the rest within a minute — even into the negative. The slot holds a random cast of another ultimate: use it and the next one arrives. Betray an ally and you are an Outcast for {outcast_min} min.",
+      "drone_swarm": "Airports of any level launch drones. Cast: a swarm of 1–{swarm_max} drones (the attack slider) — airports build them and launch so they all strike the circle at once.",
+      "swarm_strike": "1–{swarm_max} drones (attack slider): the nearest airports build them and the whole swarm strikes the circle at once.",
+      "jet_drones": "Regular drones fly {jet_speed_pct}% faster; all your drones dodge an air-defence missile with a {drone_dodge_pct}% chance and cost no more than {jet_price_cap_k}K. Cast: a jet drone — missile speed, straight line, {jet_blast_mult}× blast.",
+      "jet_drone": "From the nearest ready airport, straight to the target at missile speed; the blast is {jet_blast_mult}× a regular drone's.",
+      "recruitment": "Every land attack on you is cancelled at once: half the troops join you, half turn back on the sender. A landing joins you entirely.",
+      "history_textbooks": "Aim at a country: it retroactively becomes your age-old enemy — your attacks on it are {textbooks_pct}% more effective while the monument stands."
     },
     "warship_shift_hint": "Hold Shift and drag to select multiple warships at once",
     "not_enough_money": "Not enough money"
@@ -1266,6 +1281,8 @@
     "received_gold_from_player": "Received {gold} gold from {name}",
     "unit_captured_by_enemy": "Your {unit} was captured by {name}",
     "captured_enemy_unit": "Captured {unit} from {name}",
+    "spy_stole": "Spy copied an ability from {name}: «{unit}»",
+    "spy_stolen_from_you": "{name}'s spy copied your ability «{unit}»",
     "unit_destroyed": "Your {unit} was destroyed",
     "no_boats_available": "No boats available, max {max}",
     "feed_you_captured": "captured from {name}",
@@ -1319,7 +1336,18 @@
     "victory_countdown": "⚠️ {name} wins in {seconds}s — take land back!",
     "victory_countdown_stopped": "{name} pushed back — countdown off",
     "satellite_strike_busy": "A launcher is already up — wait for the launch or raze it",
-    "satellite_strike_bad_tile": "The launcher can only be placed on YOUR own land"
+    "satellite_strike_bad_tile": "The launcher can only be placed on YOUR own land",
+    "lend_lease_outcast": "You broke a treaty — Outcast for {min} min: ultimate blocked, trade income cut.",
+    "lend_lease_delivered": "Lend-Lease delivered: «{unit}»",
+    "drone_dodged_sam": "Enemy drone dodged your air defence",
+    "your_drone_dodged_sam": "Your drone dodged an air-defence missile",
+    "recruitment_done": "Recruitment: +{kept} troops to you, {sent} sent back into battle",
+    "recruitment_turned_on_you": "{name} recruited your troops: {troops} now attack you",
+    "textbooks_done": "Textbooks reprinted: {name} is now your age-old enemy",
+    "textbooks_on_you": "{name} reprinted the history books: you are now their age-old enemy",
+    "swarm_launching": "Swarm: {n} drones assembling, strike in {sec} s",
+    "tribe_taken": "{name} took control of the tribe {tribe}",
+    "late_join_protected": "Protection for {seconds} s — nobody can attack you"
   },
   "player_type": {
     "player": "Player",
@@ -1434,7 +1462,11 @@
     "singleplayer_game_paused": "Game paused",
     "multiplayer_game_paused": "Game paused by Lobby Creator",
     "pvp_immunity_active": "PVP immunity active for {seconds}s",
-    "awaiting_start": "Waiting for the match to start…"
+    "awaiting_start": "Waiting for the match to start…",
+    "late_join_pick": "The match is on — click a tribe's land to take control of it",
+    "late_join_none": "No free tribes left — watch the match",
+    "late_join_protected": "Protection: {seconds} s",
+    "late_join_only_tribe": "You can only take control of a tribe"
   },
   "store": {
     "title": "Store",
@@ -1947,7 +1979,8 @@
       "tutorial": "Trainee",
       "veteran": "Veteran",
       "rail_gun": "Railway",
-      "spaceport": "Spaceport"
+      "spaceport": "Spaceport",
+      "pro_tester": "Pro Tester"
     },
     "tester": {
       "title": "Tester",
@@ -1956,6 +1989,10 @@
     "tester_chief": {
       "title": "Chief Tester",
       "desc": "Play 10 hours on the dev server"
+    },
+    "meetup_1": {
+      "title": "First Meetup",
+      "desc": "Attended the first official TERRON meetup"
     },
     "golden_win": {
       "title": "Golden hour",
@@ -2080,6 +2117,22 @@
     "peace_key": {
       "title": "Betrayed",
       "desc": "Be betrayed 20 times over your career"
+    },
+    "pro_tester_1": {
+      "title": "Pro Tester",
+      "desc": "Pass a test case on the dev server"
+    },
+    "pro_tester_3": {
+      "title": "Bug Hunter",
+      "desc": "Pass 3 test cases"
+    },
+    "pro_tester_10": {
+      "title": "Lead Tester",
+      "desc": "Pass 10 test cases"
+    },
+    "pro_tester_30": {
+      "title": "QA Legend",
+      "desc": "Pass 30 test cases"
     }
   },
   "dossier": {
@@ -2243,5 +2296,21 @@
     "public": "A public lobby starts on its own timer",
     "already_started": "The match has already started",
     "silent": "The start command never reached the server — check your connection and try again"
+  },
+  "lend_lease": {
+    "outcast_badge": "Outcast {level} · {time}",
+    "debt_badge": "debt {debt}"
+  },
+  "test_cases": {
+    "button": "Test cases",
+    "title": "Test cases",
+    "intro": "Play an online match on dev.terron.io under the conditions below — the server checks it from the match record, you don't need to report anything. Each passed case pays {pts} diamonds.",
+    "passed": "Passed",
+    "todo": "Not passed yet",
+    "left": "{h} h left",
+    "passed_by": "Passed by {n}",
+    "total": "Test cases passed: {n}",
+    "signin": "Sign in to get rewards — anonymous games don't count.",
+    "empty": "No test cases right now. Watch the beta chat."
   }
 }

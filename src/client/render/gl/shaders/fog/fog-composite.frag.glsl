@@ -30,7 +30,20 @@ out vec4 fragColor;
 
 void main() {
   vec2 mapPos = vUV * vec2(float(MAP_W), float(MAP_H));
+#ifdef MAP_FOLDED
+  // terron 14.10: сложенная раскладка — билинейка вручную (MapLayout.ts).
+  vec2 sp = vUV * vec2(MAP_SZ) - 0.5;
+  ivec2 b0 = ivec2(floor(sp));
+  vec2 fr = sp - vec2(b0);
+  ivec2 mx = MAP_SZ - 1;
+  float v00 = texelFetch(uVisTex, mapTx(clamp(b0, ivec2(0), mx)), 0).r;
+  float v10 = texelFetch(uVisTex, mapTx(clamp(b0 + ivec2(1, 0), ivec2(0), mx)), 0).r;
+  float v01 = texelFetch(uVisTex, mapTx(clamp(b0 + ivec2(0, 1), ivec2(0), mx)), 0).r;
+  float v11 = texelFetch(uVisTex, mapTx(clamp(b0 + ivec2(1, 1), ivec2(0), mx)), 0).r;
+  float vis = mix(mix(v00, v10, fr.x), mix(v01, v11, fr.x), fr.y);
+#else
   float vis = texture(uVisTex, vUV).r;
+#endif
 
   for (int i = 0; i < 16; i++) {
     if (i >= uRevealCount) break;
@@ -49,7 +62,7 @@ void main() {
   }
 
   if (fog <= 0.0) discard;
-  uint tb = texture(uTerrainTex, vUV).r;
+  uint tb = texelFetch(uTerrainTex, mapTx(uvTile(vUV)), 0).r;
   vec3 terr = texelFetch(uTerrainLut, ivec2(int(tb), 0), 0).rgb * uTerrainDim;
   fragColor = vec4(terr, fog);
 }

@@ -6,8 +6,7 @@ precision highp float;
 layout(location = 0) in vec2 aPos;
 
 void main() {
-  vec2 clip =
-      (aPos + 0.5) / vec2(float(MAP_W), float(MAP_H)) * 2.0 - 1.0;
+  vec2 clip = tileClip(aPos); // terron 14.10: раскладка карты (MapLayout.ts)
   gl_Position = vec4(clip, 0.0, 1.0);
   gl_PointSize = 1.0;
 }

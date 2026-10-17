@@ -12,7 +12,7 @@ uniform usampler2D uSkinLayer;    // R8UI — 1D buffer, 1 px per owner. 0=no sk
 uniform usampler2D uSkinAnchor;   // RG16UI — 1D buffer, anchor tile (cx, cy) per owner. (0,0) = world origin
 uniform int uShowPatterns;
 uniform int uIsTeamMode;          // 1 = teams (tint skin by team color), 0 = FFA (raw skin colors)
-const float SKIN_DIM = 1024.0;    // atlas cell size in tiles — must match SkinAtlasArray.SKIN_DIM
+const float SKIN_DIM = 1024.0;    // мировой размер штампа в тайлах (= SkinAtlasArray.SKIN_DIM); разрешение слоя может быть меньше — на таче 512, UV нормированы
 
 // terron: глобальный режим отрисовки скина (демо/dev — реальных image-скинов нет,
 // потому один набор uniform'ов на всех; mode=0 = прежнее поведение).
@@ -109,7 +109,7 @@ float falloutSkinMask(uint idx, vec2 p) {
 bool foNeighborClear(ivec2 tc, int dx, int dy, ivec2 mapMax) {
   ivec2 n = tc + ivec2(dx, dy);
   if (n.x < 0 || n.y < 0 || n.x > mapMax.x || n.y > mapMax.y) return false;
-  return (texelFetch(uTileTex, n, 0).r & (1u << FALLOUT_BIT)) == 0u;
+  return (texelFetch(uTileTex, mapTx(n), 0).r & (1u << FALLOUT_BIT)) == 0u;
 }
 
 void main() {
@@ -117,7 +117,7 @@ void main() {
   if (tc.x < 0 || tc.y < 0 || tc.x >= int(uMapSize.x) || tc.y >= int(uMapSize.y))
     discard;
 
-  uint raw = texelFetch(uTileTex, tc, 0).r;
+  uint raw = texelFetch(uTileTex, mapTx(tc), 0).r;
   uint owner = raw & uint(OWNER_MASK);
   bool fallout = (raw & (1u << FALLOUT_BIT)) != 0u;
 
@@ -134,7 +134,7 @@ void main() {
     float h = fract(sin(float(tc.x) * 12.9898 + float(tc.y) * 78.233) * 43758.5453);
     float noise = uStaleNukeBase + h * uStaleNukeVariation;
     vec3 ash = uStaleNukeColor + vec3(noise);
-    uint fo = texelFetch(uFalloutOwnerTex, tc, 0).r;
+    uint fo = texelFetch(uFalloutOwnerTex, mapTx(tc), 0).r;
     uint fOwner = fo & uint(OWNER_MASK);
     if (fOwner != 0u) {
       vec3 pcol = texture(
@@ -315,8 +315,8 @@ void main() {
   // BorderStampPass instead. Coverage is tested first so the (rarer) defended
   // tiles are the only ones that pay for the extra border fetch (&& short-
   // circuits in GLSL ES 3.00; texelFetch is derivative-free so this is safe).
-  if (texelFetch(uDefenseCoverageTex, tc, 0).r > 0.5 &&
-      texelFetch(uBorderTex, tc, 0).r <= 0.25) {
+  if (texelFetch(uDefenseCoverageTex, mapTx(tc), 0).r > 0.5 &&
+      texelFetch(uBorderTex, mapTx(tc), 0).r <= 0.25) {
     color.rgb *= uDefenseDarken;
   }
 

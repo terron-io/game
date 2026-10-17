@@ -21,6 +21,11 @@ const statusAtlasUrl = assetUrl("atlases/status-atlas.png");
 
 const MAX_STATUS_ICONS = 8;
 
+/** Исходники — одни на сборку и на прогрев (ProgramRegistry). */
+export function statusIconProgramSources(): [string, string] {
+  return [statusVertSrc, statusFragSrc];
+}
+
 export class StatusIconProgram {
   private gl: WebGL2RenderingContext;
   private program: WebGLProgram;
@@ -52,7 +57,7 @@ export class StatusIconProgram {
     this.playerDataTex = playerDataTex;
     this.maxPlayers = maxPlayers;
 
-    this.program = createProgram(gl, statusVertSrc, statusFragSrc);
+    this.program = createProgram(gl, ...statusIconProgramSources());
     gl.useProgram(this.program);
 
     // Texture unit bindings
@@ -144,6 +149,7 @@ export class StatusIconProgram {
     settings: RenderSettings,
     vao: WebGLVertexArrayObject,
     myOwnerID: number,
+    slotCount: number = this.maxPlayers,
   ): void {
     if (!this.atlasReady) return;
 
@@ -172,7 +178,7 @@ export class StatusIconProgram {
       gl.TRIANGLES,
       0,
       6,
-      this.maxPlayers * MAX_STATUS_ICONS,
+      slotCount * MAX_STATUS_ICONS,
     );
   }
 

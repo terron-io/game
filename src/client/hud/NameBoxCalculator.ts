@@ -73,8 +73,12 @@ export function placeName(game: Game, player: Player): NameViewData {
     scalingFactor = 32;
   }
 
-  const grid = createGrid(game, player, boundingBox, scalingFactor);
-  const largestRectangle = findLargestInscribedRectangle(grid);
+  const largestRectangle = largestInscribedRect(
+    game,
+    player,
+    boundingBox,
+    scalingFactor,
+  );
   largestRectangle.x = largestRectangle.x * scalingFactor;
   largestRectangle.y = largestRectangle.y * scalingFactor;
   largestRectangle.width = largestRectangle.width * scalingFactor;
@@ -99,107 +103,96 @@ export function placeName(game: Game, player: Player): NameViewData {
   };
 }
 
-export function createGrid(
+// terron 14.10 ПАМЯТЬ: раньше на КАЖДЫЙ пересчёт ника строилась сетка
+// boolean[][] (массив массивов) и на каждую её клетку — объект Cell. Профиль
+// выделений реального матча: это ~19 % всего мусора симуляции (~400 МБ за две
+// минуты). Под JavaScriptCore (Safari, iOS) такой мусор раздувал страницу до
+// гигабайта и iOS её выгружала. Теперь сетка, высоты и стек — ОДНИ буферы на
+// весь воркер, растут по необходимости. Алгоритм и порядок сравнений прежние,
+// результат байт-в-байт тот же (сторож — tests/NameBoxCalculatorAlloc.test.ts).
+let gridBuf = new Uint8Array(0);
+let heightsBuf = new Int32Array(0);
+let stackBuf = new Int32Array(0);
+
+function largestInscribedRect(
   game: Game,
   player: Player,
   boundingBox: { min: Point; max: Point },
   scalingFactor: number,
-): boolean[][] {
-  const scaledBoundingBox: { min: Point; max: Point } = {
-    min: {
-      x: Math.floor(boundingBox.min.x / scalingFactor),
-      y: Math.floor(boundingBox.min.y / scalingFactor),
-    },
-    max: {
-      x: Math.floor(boundingBox.max.x / scalingFactor),
-      y: Math.floor(boundingBox.max.y / scalingFactor),
-    },
-  };
-
-  const width = scaledBoundingBox.max.x - scaledBoundingBox.min.x + 1;
-  const height = scaledBoundingBox.max.y - scaledBoundingBox.min.y + 1;
-  const grid: boolean[][] = Array(width)
-    .fill(null)
-    .map(() => Array(height).fill(false));
-
-  for (let x = scaledBoundingBox.min.x; x <= scaledBoundingBox.max.x; x++) {
-    for (let y = scaledBoundingBox.min.y; y <= scaledBoundingBox.max.y; y++) {
-      const cell = new Cell(x * scalingFactor, y * scalingFactor);
-      if (game.isOnMap(cell)) {
-        const tile = game.ref(cell.x, cell.y);
-        grid[x - scaledBoundingBox.min.x][y - scaledBoundingBox.min.y] =
+): Rectangle {
+  const minX = Math.floor(boundingBox.min.x / scalingFactor);
+  const minY = Math.floor(boundingBox.min.y / scalingFactor);
+  const maxX = Math.floor(boundingBox.max.x / scalingFactor);
+  const maxY = Math.floor(boundingBox.max.y / scalingFactor);
+  const cols = maxX - minX + 1;
+  const rows = maxY - minY + 1;
+  const n = cols * rows;
+  if (gridBuf.length < n) gridBuf = new Uint8Array(n);
+  if (heightsBuf.length < cols) heightsBuf = new Int32Array(cols);
+  if (stackBuf.length < cols + 1) stackBuf = new Int32Array(cols + 1);
+  const grid = gridBuf;
+  // Раскладка по строкам: grid[row * cols + col] — так её и читает проход ниже.
+  for (let x = minX; x <= maxX; x++) {
+    const px = x * scalingFactor;
+    for (let y = minY; y <= maxY; y++) {
+      const py = y * scalingFactor;
+      let v = 0;
+      if (game.isValidCoord(px, py)) {
+        const tile = game.ref(px, py);
+        v =
           game.isLake(tile) ||
           game.isShore(tile) ||
           (game.isOcean(tile) && game.magnitude(tile) < 10) ||
           game.owner(tile) === player ||
-          game.hasFallout(tile);
+          game.hasFallout(tile)
+            ? 1
+            : 0;
       }
+      grid[(y - minY) * cols + (x - minX)] = v;
     }
   }
 
-  return grid;
-}
-
-export function findLargestInscribedRectangle(grid: boolean[][]): Rectangle {
-  const rows = grid[0].length;
-  const cols = grid.length;
-  const heights: number[] = new Array(cols).fill(0);
-  let largestRect: Rectangle = { x: 0, y: 0, width: 0, height: 0 };
-
+  const heights = heightsBuf;
+  heights.fill(0, 0, cols);
+  let bestX = 0;
+  let bestY = 0;
+  let bestW = 0;
+  let bestH = 0;
   for (let row = 0; row < rows; row++) {
+    const base = row * cols;
     for (let col = 0; col < cols; col++) {
-      if (grid[col][row]) {
-        heights[col]++;
-      } else {
-        heights[col] = 0;
-      }
+      if (grid[base + col] === 1) heights[col]++;
+      else heights[col] = 0;
     }
-
-    const rectForRow = largestRectangleInHistogram(heights);
-
-    if (
-      rectForRow.width * rectForRow.height >
-      largestRect.width * largestRect.height
-    ) {
-      largestRect = {
-        x: rectForRow.x,
-        y: row - rectForRow.height + 1,
-        width: rectForRow.width,
-        height: rectForRow.height,
-      };
+    // Наибольший прямоугольник в гистограмме этой строки (стек — тот же буфер).
+    const stack = stackBuf;
+    let sp = 0;
+    let maxArea = 0;
+    let rX = 0;
+    let rW = 0;
+    let rH = 0;
+    for (let i = 0; i <= cols; i++) {
+      const h = i === cols ? 0 : heights[i];
+      while (sp > 0 && h < heights[stack[sp - 1]]) {
+        const height = heights[stack[--sp]];
+        const width = sp === 0 ? i : i - stack[sp - 1] - 1;
+        if (height * width > maxArea) {
+          maxArea = height * width;
+          rX = sp === 0 ? 0 : stack[sp - 1] + 1;
+          rW = width;
+          rH = height;
+        }
+      }
+      stack[sp++] = i;
+    }
+    if (rW * rH > bestW * bestH) {
+      bestX = rX;
+      bestY = row - rH + 1;
+      bestW = rW;
+      bestH = rH;
     }
   }
-
-  return largestRect;
-}
-
-export function largestRectangleInHistogram(widths: number[]): Rectangle {
-  const stack: number[] = [];
-  let maxArea = 0;
-  let largestRect: Rectangle = { x: 0, y: 0, width: 0, height: 0 };
-
-  for (let i = 0; i <= widths.length; i++) {
-    const h = i === widths.length ? 0 : widths[i];
-
-    while (stack.length > 0 && h < widths[stack[stack.length - 1]]) {
-      const height = widths[stack.pop()!];
-      const width = stack.length === 0 ? i : i - stack[stack.length - 1] - 1;
-
-      if (height * width > maxArea) {
-        maxArea = height * width;
-        largestRect = {
-          x: stack.length === 0 ? 0 : stack[stack.length - 1] + 1,
-          y: 0,
-          width: width,
-          height: height,
-        };
-      }
-    }
-
-    stack.push(i);
-  }
-
-  return largestRect;
+  return { x: bestX, y: bestY, width: bestW, height: bestH };
 }
 
 export function calculateFontSize(rectangle: Rectangle, name: string): number {

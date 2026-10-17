@@ -38,6 +38,9 @@ const FLAG_CELL_H = 85;
  */
 export const MAX_FLAG_LAYERS = 160;
 
+/** Окно склейки готовых флагов перед одной пересборкой мипов. */
+export const FLAG_MIP_BATCH_MS = 50;
+
 // terron ПЕРФ 16.08: гард решения «потолок 160». Первый отказ включает таймер,
 // через 5с шлём ОДИН репорт с числом флагов, оставшихся без слоя, — по нему
 // видно, 160 не хватило на 2 флага или на 50. Счётчик на модуль (не на
@@ -76,6 +79,15 @@ export class FlagAtlasArray {
 
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+
+  // terron ПЕРФ (04.10): мип-цепочку пересобираем ОДИН раз на пачку флагов.
+  // generateMipmap(TEXTURE_2D_ARRAY) перестраивает ВСЕ слои (160), а на старте
+  // матча флаги приходят десятками подряд — было по пересборке на каждый.
+  // Слой отдаём владельцу (onLayerReady) только после пересборки: до неё его
+  // мипы нулевые и издалека флаг был бы пустым.
+  private readyQueue: Array<{ url: string; entry: PendingEntry }> = [];
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
 
   constructor(
     gl: WebGL2RenderingContext,
@@ -178,10 +190,8 @@ export class FlagAtlasArray {
         gl.UNSIGNED_BYTE,
         pixels,
       );
-      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
-
-      entry.ready = true;
-      this.onLayerReady(url, layer);
+      this.readyQueue.push({ url, entry });
+      this.flushTimer ??= setTimeout(() => this.flushReady(), FLAG_MIP_BATCH_MS);
     };
     img.onerror = () => {
       // Leave entry as not-ready forever; layer is consumed but harmless.
@@ -190,7 +200,24 @@ export class FlagAtlasArray {
     img.src = url;
   }
 
+  private flushReady(): void {
+    this.flushTimer = null;
+    if (this.disposed || this.readyQueue.length === 0) return;
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.tex);
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    const batch = this.readyQueue;
+    this.readyQueue = [];
+    for (const { url, entry } of batch) {
+      entry.ready = true;
+      this.onLayerReady(url, entry.layer);
+    }
+  }
+
   dispose(): void {
+    this.disposed = true;
+    if (this.flushTimer !== null) clearTimeout(this.flushTimer);
+    this.readyQueue = [];
     this.gl.deleteTexture(this.tex);
     this.entries.clear();
   }

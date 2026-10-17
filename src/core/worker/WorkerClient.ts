@@ -135,9 +135,14 @@ function createGameWorker(): Worker {
   // не видна и делает ровно то, что нужно.
   const selfUrl = import.meta.url;
   const dir = selfUrl.slice(0, selfUrl.lastIndexOf("/") + 1);
+  // terron 15.10: на сайте — ВЕРСИОННЫЙ файл своей сборки (vite.config.ts,
+  // versionedSimWorker): старый бандл после patch-site иначе получал новую
+  // симуляцию и рисовал чёрную карту. Площадочные сборки самодостаточны.
   const url = isPlatformBuild()
     ? `${dir}simworker.js${v}`
-    : `${workerScriptBase()}/assets/simworker.js${v}`;
+    : typeof __BUILD_TIME__ === "number"
+      ? `${workerScriptBase()}/assets/simworker-${__BUILD_TIME__}.js`
+      : `${workerScriptBase()}/assets/simworker.js${v}`;
   try {
     return new Worker(url, { type: "module" });
   } catch (e) {

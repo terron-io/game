@@ -18,12 +18,39 @@
 /** Per-side dimension for every atlas layer. Larger images are downscaled. */
 export const SKIN_DIM = 1024;
 
+/**
+ * terron 04.10: на тач-устройствах слой 512² — вчетверо меньше видеопамяти
+ * (1 МБ вместо 4 МБ на уникальный скин). Надгробия tab_died: на телефонах вкладка
+ * умирает посреди матча при JS-куче ~47 МБ — давит память процесса/GPU, а скины
+ * — самый крупный её кусок, растущий с числом игроков. На экране телефона карта
+ * мельче, 512 почти неотличимо.
+ */
+export const SKIN_DIM_TOUCH = 512;
+
+export function skinDimFor(coarsePointer: boolean): number {
+  return coarsePointer ? SKIN_DIM_TOUCH : SKIN_DIM;
+}
+
+function deviceSkinDim(): number {
+  try {
+    return skinDimFor(
+      typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(pointer: coarse)").matches,
+    );
+  } catch {
+    return SKIN_DIM;
+  }
+}
+
 export class SkinAtlasArray {
   private gl: WebGL2RenderingContext;
   private tex: WebGLTexture;
   /** url → layer index. Layers are assigned in iteration order at construction. */
   private layers = new Map<string, number>();
   private onLayerReady: (url: string, layer: number) => void;
+  /** Сторона слоя: SKIN_DIM, на таче — SKIN_DIM_TOUCH (см. skinDimFor). */
+  readonly dim: number;
   /** terron: слои статичного скина (mode 4) — вписываются CONTAIN (letterbox,
    *  прозрачные поля), а не cover-кропом, чтобы НЕ терять края картинки. */
   private letterboxLayers = new Set<number>();
@@ -46,13 +73,14 @@ export class SkinAtlasArray {
   ) {
     this.gl = gl;
     this.onLayerReady = onLayerReady;
+    this.dim = deviceSkinDim();
 
     if (urls.length === 0) {
       this.tex = this.makeTex(1, 1, 1);
       return;
     }
 
-    this.tex = this.makeTex(SKIN_DIM, SKIN_DIM, urls.length);
+    this.tex = this.makeTex(this.dim, this.dim, urls.length);
     urls.forEach((url, layer) => {
       this.layers.set(url, layer);
       if (letterboxUrls?.has(url)) this.letterboxLayers.add(layer);
@@ -63,6 +91,11 @@ export class SkinAtlasArray {
 
   get texture(): WebGLTexture {
     return this.tex;
+  }
+
+  /** Сколько слоёв-скинов занято (для надгробия tab_died). */
+  get layerCount(): number {
+    return this.layers.size;
   }
 
   /** Layer index for a URL, or -1 if this URL wasn't registered at construction. */
@@ -94,8 +127,8 @@ export class SkinAtlasArray {
    */
   private uploadImage(img: HTMLImageElement, layer: number): void {
     const canvas = document.createElement("canvas");
-    canvas.width = SKIN_DIM;
-    canvas.height = SKIN_DIM;
+    canvas.width = this.dim;
+    canvas.height = this.dim;
     // КРАШИ MALI (mali-crashes.md): willReadFrequently=true — просим Chromium
     // держать холст в ОЗУ, а не на GPU. Иначе getImageData ниже вызывает
     // обратное чтение с видеопамяти, то есть ровно ту работу драйвера, от
@@ -105,17 +138,17 @@ export class SkinAtlasArray {
     // mode 4 (статичный): CONTAIN (min) — вся картинка, по краям прозрачные поля → цвет.
     // Остальные (тайлы): COVER (max) — как было.
     if (this.stretchLayers.has(layer)) {
-      ctx.drawImage(img, 0, 0, SKIN_DIM, SKIN_DIM);
+      ctx.drawImage(img, 0, 0, this.dim, this.dim);
     } else {
       const letterbox = this.letterboxLayers.has(layer);
       const scale = (letterbox ? Math.min : Math.max)(
-        SKIN_DIM / img.naturalWidth,
-        SKIN_DIM / img.naturalHeight,
+        this.dim / img.naturalWidth,
+        this.dim / img.naturalHeight,
       );
       const drawW = (img.naturalWidth * scale) | 0;
       const drawH = (img.naturalHeight * scale) | 0;
-      const offX = ((SKIN_DIM - drawW) / 2) | 0;
-      const offY = ((SKIN_DIM - drawH) / 2) | 0;
+      const offX = ((this.dim - drawW) / 2) | 0;
+      const offY = ((this.dim - drawH) / 2) | 0;
       ctx.drawImage(img, offX, offY, drawW, drawH);
     }
 
@@ -126,15 +159,15 @@ export class SkinAtlasArray {
     // GPU-блитом — отсюда glCopyTexSubImage2D в стеках падений libGLES_mali.so.
     // С типизированным массивом путь простой: memcpy в texSubImage3D.
     // Картинка пиксель-в-пиксель та же, меняется только способ доставки.
-    const pixels = ctx.getImageData(0, 0, SKIN_DIM, SKIN_DIM).data;
+    const pixels = ctx.getImageData(0, 0, this.dim, this.dim).data;
     gl.texSubImage3D(
       gl.TEXTURE_2D_ARRAY,
       0,
       0,
       0,
       layer,
-      SKIN_DIM,
-      SKIN_DIM,
+      this.dim,
+      this.dim,
       1,
       gl.RGBA,
       gl.UNSIGNED_BYTE,

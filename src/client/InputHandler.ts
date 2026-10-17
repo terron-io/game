@@ -743,8 +743,26 @@ export class InputHandler {
     if (event.button > 0) {
       return;
     }
+    // ⚠️ terron 16.10 (владелец: «почему меню радиала открывается» — свайп по
+    // нижней полосе с золотом и войсками открывал радиал в углу): отпускание
+    // слушается на ВСЁМ окне, и палец, нажатый на HUD, при отпускании
+    // считался тапом по карте. Тап — только если нажатие было на карте; а
+    // pointercancel (браузер забрал жест, координаты 0,0) тапом не бывает.
+    const wasDown = this.pointerDown;
     this.pointerDown = false;
     this.pointers.clear();
+    if (!wasDown || event.type === "pointercancel") {
+      if (this.longPressTimer !== null) {
+        clearTimeout(this.longPressTimer);
+        this.longPressTimer = null;
+      }
+      this.longPressActive = false;
+      if (this.selectionBoxActive) {
+        this.selectionBoxActive = false;
+        this.eventBus.emit(new WarshipSelectionBoxCancelEvent());
+      }
+      return;
+    }
 
     // Clean up long-press state
     if (this.longPressTimer !== null) {
@@ -848,6 +866,9 @@ export class InputHandler {
 
       if (
         !this.userSettings.leftClickOpensMenu() ||
+        // terron 15.10 вечер: прицельная схема на ДЕСКТОПЕ — клики как в
+        // стандартном управлении: левый = атака, правый = радиал (владелец).
+        (event.pointerType === "mouse" && this.userSettings.aimControl()) ||
         event.shiftKey ||
         this.gameView.inSpawnPhase() // No Radial Menu during spawn phase, only spawn point selection
       ) {
@@ -1143,8 +1164,11 @@ export class InputHandler {
     // null, и клавиша остаётся МИРВом — ровно как рисует панель, когда ульты
     // выключены в лобби.
     if (slot === UnitType.MIRV) {
-      const inSlot = ultSlotUnitType(me.ultimateChoice() ?? null, (t) =>
-        me.units(t).some((u) => !u.isUnderConstruction()),
+      const inSlot = ultSlotUnitType(
+        me.ultimateChoice() ?? null,
+        (t) => me.units(t).some((u) => !u.isUnderConstruction()),
+        // terron 07.10: спящий заряд (Изгой, снесённый штаб) в слот не встаёт.
+        me.stolenCasts().filter((t) => me.chargeCastAvailable(t)),
       );
       if (inSlot !== null && PlayerBuildable.has(inSlot)) return inSlot;
       return slot;

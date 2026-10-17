@@ -228,6 +228,46 @@ export const ULT_LORE: Readonly<Record<string, UltLoreEntry>> = {
       text: "The flag over the Reichstag went up more than once: assault parties were driven back and banners were shot down. The famous photograph was staged after the fighting — and still it closed the war, because the point was never the cloth but whose building it stood on.",
     },
   },
+  espionage: {
+    ru: {
+      about: "Ту-144 и «Конкорд», 1968",
+      text: "Советский сверхзвуковой лайнер взлетел на два месяца раньше «Конкорда» и был так похож на него, что на Западе его прозвали «Конкордским». Французская контрразведка годами ловила агентов, охотившихся за чертежами, — а говорят, часть подсунула им сама, с ошибками.",
+    },
+    en: {
+      about: "Tu-144 and Concorde, 1968",
+      text: "The Soviet supersonic airliner flew two months before Concorde and looked so much like it that the West nicknamed it 'Concordski'. French counter-intelligence spent years catching agents hunting for the blueprints — and reportedly fed them some on purpose, with errors.",
+    },
+  },
+  lend_lease: {
+    ru: {
+      about: "Ленд-лиз, 1941–1945",
+      text: "По ленд-лизу США отправили союзникам на 50 миллиардов долларов техники, топлива и продовольствия — в долг и без права выбора: присылали то, что было. Расплачивались десятилетиями, а СССР закрыл свою часть только в 2006 году.",
+    },
+    en: {
+      about: "Lend-Lease, 1941–1945",
+      text: "Under Lend-Lease the US shipped its allies 50 billion dollars of equipment, fuel and food — on credit and with no say in what came: you got what there was. The debts took decades to settle; the USSR's part was closed only in 2006.",
+    },
+  },
+  drone_swarm: {
+    ru: {
+      about: "Роевые атаки, 2020-е",
+      text: "Дешёвые беспилотники запускают десятками с разных площадок и ведут так, чтобы они пришли к цели одновременно: ПВО успевает сбить несколько, остальные долетают. Против роя важна не точность, а число стволов.",
+    },
+    en: {
+      about: "Swarm attacks, 2020s",
+      text: "Cheap drones are launched by the dozen from different sites and timed to reach the target at the same moment: air defence downs a few, the rest get through. Against a swarm, what counts is not accuracy but the number of launchers.",
+    },
+  },
+  jet_drones: {
+    ru: {
+      about: "Реактивные беспилотники, 2020-е",
+      text: "Винтовой беспилотник ПВО видит издалека и успевает сбить, реактивный проходит то же расстояние в разы быстрее. Конструкторы ставят на скорость: не нужно быть невидимым, если до цели остаются секунды.",
+    },
+    en: {
+      about: "Jet drones, 2020s",
+      text: "Air defence sees a propeller drone from afar and has time to shoot it down; a jet drone covers the same distance many times faster. Designers bet on speed: you don't need to be invisible if the target is only seconds away.",
+    },
+  },
   peace_palace: {
     ru: {
       about: "Дворец наций, Женева",

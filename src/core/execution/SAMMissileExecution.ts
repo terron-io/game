@@ -16,7 +16,11 @@ import { PathFinding } from "../pathfinding/PathFinder";
 import { PathStatus, SteppingPathFinder } from "../pathfinding/types";
 import { NukeType } from "../StatsSchemas";
 import { floodWaterCrater, raiseLandCrater } from "./NukeExecution";
-import { detonateDroneBlast } from "./SuicideDroneExecution";
+import {
+  detonateDroneBlast,
+  droneDodgesSam,
+  isJetDrone,
+} from "./SuicideDroneExecution";
 
 export class SAMMissileExecution implements Execution {
   private active = true;
@@ -99,9 +103,31 @@ export class SAMMissileExecution implements Execution {
     const type = this.target.type();
     const targetOwner = this.target.owner();
     if (type === UnitType.SuicideDrone) {
+      // terron 07.10: РЕАКТИВНЫЕ ДРОНЫ — ракета взорвалась, заряд ПВО потрачен,
+      // а дрон увернулся и летит дальше (его снова может взять любая ПВО).
+      if (droneDodgesSam(this.mg, this.target)) {
+        this.target.setTargetedBySAM(false);
+        this.mg.displayMessage(
+          "events_display.drone_dodged_sam",
+          MessageType.ATTACK_FAILED,
+          this._owner.id(),
+        );
+        this.mg.displayMessage(
+          "events_display.your_drone_dodged_sam",
+          MessageType.SAM_HIT,
+          targetOwner.id(),
+        );
+        return;
+      }
       const droneTile = this.target.tile();
+      const jet = isJetDrone(this.target);
       this.target.delete(true, this._owner);
-      detonateDroneBlast(this.mg, droneTile, targetOwner);
+      detonateDroneBlast(
+        this.mg,
+        droneTile,
+        targetOwner,
+        jet ? UnitType.JetDrone : UnitType.SuicideDrone,
+      );
       this.mg.displayMessage(
         "events_display.drone_shot_down",
         MessageType.SAM_HIT,

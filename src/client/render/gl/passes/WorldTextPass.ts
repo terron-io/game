@@ -343,9 +343,27 @@ export class WorldTextPass {
     } | null,
   ): void {
     if (label === null) {
+      if (this.ghostCostLabel !== null) this.labelsVersion++;
       this.ghostCostLabel = null;
+      this.ghostCostKey = null;
       return;
     }
+    // terron 15.10 ЛАГИ ТЕЛЕФОНОВ: гост зовёт сеттер КАЖДЫЙ кадр — тот же ценник
+    // не пересобираем (раньше: объект + строка renderNumber + перекладка текста
+    // и заливка буфера 60 раз в секунду, пока взведена постройка).
+    const k = this.ghostCostKey;
+    if (
+      k !== null &&
+      k.tileX === label.tileX &&
+      k.tileY === label.tileY &&
+      k.cost === label.cost &&
+      k.canAfford === label.canAfford &&
+      k.canPlace === label.canPlace
+    ) {
+      return;
+    }
+    this.ghostCostKey = { ...label };
+    this.labelsVersion++;
     // Color precedence: red (can't afford) > gray (can't place here) > white (OK).
     let r = 1,
       g = 1,
@@ -377,12 +395,31 @@ export class WorldTextPass {
    */
   setAttackTroopLabels(labels: AttackTroopLabel[]): void {
     this.attackTroopLabels = labels;
+    this.labelsVersion++;
   }
 
   /** terron: авиация — заменить набор подписей-таймеров плацдармов. */
   setBeachheadLabels(labels: AttackTroopLabel[]): void {
     this.beachheadLabels = labels;
+    this.labelsVersion++;
   }
+
+  // terron 15.10 ЛАГИ ТЕЛЕФОНОВ: подписи войск атак, таймеры плацдармов и
+  // ценник госта перекладывались и заливались в GPU на КАЖДОМ кадре, даже когда
+  // ничего не менялось. Пересобираем только при новой версии входов, смене зума
+  // или пока живут всплывающие числа (они анимируются во времени).
+  private labelsVersion = 0;
+  private builtVersion = -1;
+  private builtZoom = -1;
+  private builtDpr = -1;
+  private uploadPending = false;
+  private ghostCostKey: {
+    tileX: number;
+    tileY: number;
+    cost: number;
+    canAfford: boolean;
+    canPlace: boolean;
+  } | null = null;
 
   // -------------------------------------------------------------------------
   // Tick — cull expired, rebuild instance buffer
@@ -396,8 +433,22 @@ export class WorldTextPass {
       this.beachheadLabels.length === 0
     ) {
       this.instanceCount = 0;
+      this.builtVersion = -1;
       return;
     }
+    const dpr = window.devicePixelRatio || 1;
+    if (
+      this.active.length === 0 &&
+      this.builtVersion === this.labelsVersion &&
+      this.builtZoom === zoom &&
+      this.builtDpr === dpr
+    ) {
+      return;
+    }
+    this.builtVersion = this.labelsVersion;
+    this.builtZoom = zoom;
+    this.builtDpr = dpr;
+    this.uploadPending = true;
     const now = this.now();
 
     // Remove expired popups (swap-remove)
@@ -601,14 +652,17 @@ export class WorldTextPass {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.glyphMetricsTex);
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
-    gl.bufferSubData(
-      gl.ARRAY_BUFFER,
-      0,
-      this.instanceData,
-      0,
-      this.instanceCount * FLOATS_PER_INSTANCE,
-    );
+    if (this.uploadPending) {
+      this.uploadPending = false;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
+      gl.bufferSubData(
+        gl.ARRAY_BUFFER,
+        0,
+        this.instanceData,
+        0,
+        this.instanceCount * FLOATS_PER_INSTANCE,
+      );
+    }
 
     gl.bindVertexArray(this.vao);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.instanceCount);

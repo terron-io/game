@@ -1,6 +1,7 @@
 import { Config } from "../configuration/Config";
 import {
   RevanchismLossCause,
+  TERRON_JETDRONE_BLAST_MULT,
   TERRON_RAILGUN_RANGE,
   TERRON_TRAINS_BLAST_MULT,
 } from "../configuration/TerronTuning";
@@ -274,9 +275,8 @@ export const EQUAL_AREA_OF: Partial<Record<GameMapType, GameMapType>> = {
   [GameMapType.YellowSea]: GameMapType.YellowSeaEa,
 };
 
-const CLASSIC_OF: Partial<Record<GameMapType, GameMapType>> = Object.fromEntries(
-  Object.entries(EQUAL_AREA_OF).map(([c, e]) => [e, c]),
-);
+const CLASSIC_OF: Partial<Record<GameMapType, GameMapType>> =
+  Object.fromEntries(Object.entries(EQUAL_AREA_OF).map(([c, e]) => [e, c]));
 
 /** Равновеликая пара карты (или null, если её нет). */
 export function equalAreaOf(map: GameMapType): GameMapType | null {
@@ -715,6 +715,43 @@ export enum UnitType {
   // terron 24.08: «Перенос» — каст Шагающего города (BuildableAttack, два
   // клика: зона + куда идти; размер зоны = слайдер войск с капом 30%).
   CityTransfer = "City Transfer",
+  // terron 07.10: ультимейты — ПРОМЫШЛЕННЫЙ ШПИОНАЖ (идея tomsrn, решение
+  // владельца 06.10, new-units/SPY.md): пока штаб стоит, захваченные чужие
+  // ульты не взрываются (их пассивки работают, пока здание твоё), а каст
+  // «Шпион» копирует себе активку ульты другого игрока.
+  Espionage = "Industrial Espionage",
+  // terron 07.10: «Шпион» — каст Промышленного шпионажа (точечно по стране).
+  Spy = "Spy",
+  // terron 07.10: ультимейты — ЛЕНД-ЛИЗ (решение владельца в бета-чате 06–07.10,
+  // референс — Рубик из Доты; new-units/LENDLEASE.md): пока штаб стоит, всё
+  // на 20 % дешевле, здания — в рассрочку (1/6 сразу, остальное за минуту, можно
+  // уйти в минус), а в слоте лежит СЛУЧАЙНАЯ активка из всех ульт игры: применил —
+  // пришла следующая. Предательство делает «Изгоем» на 3 минуты.
+  LendLease = "Lend-Lease",
+  // terron 07.10: ультимейты — РОЙ (решения владельца в бета-чате 07.10,
+  // new-units/SWARM.md): пассив — дроны владельца летят на 20 % быстрее; каст
+  // «Налёт роя» — 1–10 дронов по 500K (число задаёт слайдер атаки). Аэропорты
+  // сперва СОБИРАЮТ дронов (по 7 с на каждого), вылет рассчитан так, чтобы рой
+  // из нескольких аэропортов пришёл в круг одновременно.
+  DroneSwarm = "Drone Swarm",
+  // terron 07.10: «Налёт роя» — каст Роя (точки взрыва случайны в круге).
+  SwarmStrike = "Swarm Strike",
+  // terron 07.10: ультимейты — РЕАКТИВНЫЕ ДРОНЫ (решения владельца 07.10,
+  // new-units/JETDRONE.md): пассив — все дроны владельца уворачиваются от ракеты
+  // ПВО с шансом 25 % и стоят не дороже 500K; каст — реактивный дрон за 2M:
+  // летит по прямой со скоростью ракеты, взрыв вдвое больше обычного дрона.
+  JetDrones = "Jet Drones",
+  // terron 07.10: «Реактивный дрон» — каст Реактивных дронов. В воздухе это
+  // обычный дрон-камикадзе (тот же юнит, те же ПВО), только быстрый и мощный.
+  JetDrone = "Jet Drone",
+  // terron 07.10: «Перевербовка» — каст Реваншизма (идея tomsrn, решения
+  // владельца 07.10): все наземные атаки на кастера снимаются — половина войск
+  // переходит ему, половина разворачивается атакой на того, кто их прислал.
+  Recruitment = "Recruitment",
+  // terron 07.10: «Учебники истории» — каст Реваншизма v2 (решение владельца
+  // 07.10): страна-цель задним числом становится «давним врагом» — атаки по
+  // ней +20 %, пока стоит монумент. «Перевербовка» ушла в архив.
+  HistoryTextbooks = "History Textbooks",
 }
 
 export enum TrainType {
@@ -846,6 +883,11 @@ export const BuildableAttacks = unitTypeGroup([
   UnitType.RailGunShell, // terron: каст Доры (назначить цель орудию)
   UnitType.DoomTrain, // terron: каст Взрывных поездов (тикающий состав)
   UnitType.CityTransfer, // terron: каст Шагающего города (перенос зданий)
+  UnitType.Spy, // terron: каст Промышленного шпионажа (копия чужой активки)
+  UnitType.SwarmStrike, // terron: каст Роя (1–10 дронов в круг одновременно)
+  UnitType.JetDrone, // terron: каст Реактивных дронов (быстрый дрон, взрыв ×2)
+  // UnitType.Recruitment — В АРХИВЕ (v1 каста Реваншизма), см. ARCHIVED_UNITS
+  UnitType.HistoryTextbooks, // terron: каст Реваншизма v2 (давний враг, атаки +20 %)
 ] as const);
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1125,6 +1167,18 @@ export const ULTIMATE_REGISTRY: readonly UltimateDef[] = [
     actsAs: null,
     replaces: null,
     locked: null,
+    // terron 07.10: каст v2 — «Учебники истории» (давний враг, атаки +20 %).
+    // v1 «Перевербовка» (снять все атаки, половину себе, половину назад) — в
+    // архиве: вернуть = поставить сюда UnitType.Recruitment / key "recruitment"
+    // и убрать его из ARCHIVED_UNITS. new-units/REVANCHISM-RECRUIT.md
+    cast: {
+      type: UnitType.HistoryTextbooks,
+      key: "history_textbooks",
+      icon: "StatueIconWhite.svg",
+      // точечно: страна под курсором становится давним врагом
+      atlas: { none: true },
+      previewRadius: 0,
+    },
   },
   {
     type: UnitType.OurSky,
@@ -1568,6 +1622,93 @@ export const ULTIMATE_REGISTRY: readonly UltimateDef[] = [
       previewRadius: 30 * TERRON_TRAINS_BLAST_MULT,
     },
   },
+  // terron 07.10 — ПРОМЫШЛЕННЫЙ ШПИОНАЖ (идея tomsrn, решение владельца в
+  // бета-чате 06.10: «пока ульта стоит, захваченные ульты не взрываются,
+  // пассивки вечные; если юзнуть на кого-то, активка его ульты скопируется
+  // мне»). Обмен ультами целиком, как предлагалось сначала, владелец отклонил.
+  // Спека new-units/SPY.md.
+  {
+    type: UnitType.Espionage,
+    key: "espionage",
+    icon: "EspionageIconWhite.svg",
+    // Своя колонка 38 icon-atlas (шестерня под лупой) —
+    // new-units/gen-espionage-assets.py.
+    atlas: { own: true },
+    hqPreviewRadius: 0,
+    actsAs: null,
+    replaces: null,
+    locked: null,
+    cast: {
+      type: UnitType.Spy,
+      key: "spy",
+      icon: "EspionageIconWhite.svg",
+      // точечно: копируем активку ульты страны под курсором
+      atlas: { none: true },
+      previewRadius: 0,
+    },
+  },
+  // terron 07.10 — ЛЕНД-ЛИЗ (идея владельца, референс Рубик: «ульта, которая
+  // меняет активку из всех существующих по псевдорандому»). Своей активки нет:
+  // в слот приходит случайная чужая (`lendLeasePool`), механика заряда — общая
+  // со «Шпионом». Спека new-units/LENDLEASE.md.
+  {
+    type: UnitType.LendLease,
+    key: "lend_lease",
+    icon: "LendLeaseIconWhite.svg",
+    // Своя колонка 39 icon-atlas (ящик с парашютом) —
+    // new-units/gen-lendlease-assets.py.
+    atlas: { own: true },
+    hqPreviewRadius: 0,
+    actsAs: null,
+    replaces: null,
+    locked: null,
+  },
+  // terron 07.10 — РОЙ (идея из бета-чата, решения владельца 07.10). Спека
+  // new-units/SWARM.md.
+  {
+    type: UnitType.DroneSwarm,
+    key: "drone_swarm",
+    icon: "DroneSwarmIconWhite.svg",
+    // Своя колонка 40 icon-atlas (три дрона клином) —
+    // new-units/gen-swarm-assets.py.
+    atlas: { own: true },
+    hqPreviewRadius: 0,
+    actsAs: null,
+    replaces: null,
+    locked: null,
+    cast: {
+      type: UnitType.SwarmStrike,
+      key: "swarm_strike",
+      icon: "DroneSwarmIconWhite.svg",
+      // летят обычные дроны — у самого каста юнита нет
+      atlas: { none: true },
+      // круг растёт с числом дронов (слайдер) — рисует SplitPreviewController
+      previewRadius: 0,
+    },
+  },
+  // terron 07.10 — РЕАКТИВНЫЕ ДРОНЫ (решения владельца в бета-чате 07.10, идея
+  // L16htS0u1 06.10 «реактивные дроны тяжелее сбивать»). Спека new-units/JETDRONE.md.
+  {
+    type: UnitType.JetDrones,
+    key: "jet_drones",
+    icon: "JetDronesIconWhite.svg",
+    // Своя колонка 41 icon-atlas (дрон с реактивным следом) —
+    // new-units/gen-jetdrone-assets.py.
+    atlas: { own: true },
+    hqPreviewRadius: 0,
+    actsAs: null,
+    replaces: null,
+    locked: null,
+    cast: {
+      type: UnitType.JetDrone,
+      key: "jet_drone",
+      icon: "JetDronesIconWhite.svg",
+      // в воздухе летит обычный дрон — своего юнита у каста нет
+      atlas: { none: true },
+      // круг под курсором = настоящий радиус взрыва (дрон 10 × 2)
+      previewRadius: 10 * TERRON_JETDRONE_BLAST_MULT,
+    },
+  },
   // terron 24.08 — ШАГАЮЩИЙ ГОРОД (идея владельца: Walking City Арчиграма).
   // Спека new-units/WALKING.md.
   // ⚠️ 25.08 (решения владельца по обкатке): ульта СЕКРЕТНАЯ и ЗАКРЫТАЯ —
@@ -1658,6 +1799,10 @@ export const Structures = unitTypeGroup([
   UnitType.TrainDepot, // terron: ультимейты — взрывные поезда (депо)
   UnitType.WalkingCity, // terron: ультимейты — шагающий город (перенос зданий)
   UnitType.SecretTreasure, // terron: СЕКРЕТНЫЙ круг «клад» (код 1337)
+  UnitType.Espionage, // terron: ультимейты — промышленный шпионаж (штаб)
+  UnitType.LendLease, // terron: ультимейты — ленд-лиз (штаб, пассив + случайная активка)
+  UnitType.DroneSwarm, // terron: ультимейты — рой (штаб, пассив + налёт)
+  UnitType.JetDrones, // terron: ультимейты — реактивные дроны (штаб, пассив + каст)
 ] as const);
 
 // terron: ультимейты — игрок выбирает ОДИН на матч (слот МИРВ в панели).
@@ -1786,6 +1931,68 @@ export const ALL_ULT_CASTS: readonly (UltCastDef & { building: UnitType })[] =
   );
 
 /**
+ * terron 07.10: ПРОМЫШЛЕННЫЙ ШПИОНАЖ — какие активки НЕЛЬЗЯ скопировать.
+ * Их исполнение опирается на СОБСТВЕННЫЕ юниты ульты, которых у шпиона нет:
+ * выстрел Доры (нужно само орудие), состав смерти (нужно депо), блокада
+ * (нужны пиратские лодки), перенос Шагающего города (секретная), и сам «Шпион».
+ * Остальные касты работают от золота, шахты или своей земли — их копия
+ * честно стреляет. Новый каст, завязанный на своё здание, добавлять СЮДА.
+ */
+export const UNSTEALABLE_CASTS: ReadonlySet<UnitType> = new Set([
+  UnitType.RailGunShell,
+  UnitType.DoomTrain,
+  UnitType.Blockade,
+  UnitType.CityTransfer,
+  UnitType.Spy,
+  // terron 08.10 (вопрос Smart в бете): бонус «давнего врага» действует, пока
+  // стоит СВОЙ монумент Реваншизма. У вора монумента нет — украденный каст
+  // списал бы заряд и не дал ничего. Ленд-лиз берёт тот же список.
+  UnitType.HistoryTextbooks,
+]);
+
+/**
+ * terron 07.10: ульты, чей штаб держит ЗАРЯД чужой активки (`stolenCasts`):
+ * «Шпион» кладёт туда украденное, Ленд-лиз — случайную поставку. Заряд живёт,
+ * пока жив штаб-источник (`PlayerImpl.castViaStolen`).
+ */
+export const CHARGE_HOST_ULTS: ReadonlySet<UnitType> = new Set([
+  UnitType.Espionage,
+  UnitType.LendLease,
+]);
+
+/**
+ * terron 07.10: ЛЕНД-ЛИЗ — из чего тянется случайная поставка: все копируемые
+ * активки всех ульт (те же исключения, что у «Шпиона», плюс выключенные в
+ * матче — их здание или сам каст). Порядок — порядок реестра, чтобы бросок
+ * генератора давал одно и то же на всех клиентах.
+ */
+export function lendLeasePool(
+  isDisabled: (t: UnitType) => boolean = () => false,
+): UnitType[] {
+  return ULTIMATE_REGISTRY.flatMap((u) =>
+    isDisabled(u.type) ? [] : stealableCasts(u.type),
+  ).filter((t) => !isDisabled(t));
+}
+
+/** i18n-ключ названия активки (`unit_type.<key>` из реестра) — для ленты. */
+export function castI18nKey(cast: UnitType): string {
+  const building = CAST_UNLOCKED_BY[cast]?.building;
+  const def = ULTIMATE_REGISTRY.find((u) => u.type === building);
+  const c =
+    def === undefined ? undefined : ultCasts(def).find((x) => x.type === cast);
+  return c === undefined ? String(cast) : `unit_type.${c.key}`;
+}
+
+/** Активки ульты, которые «Шпион» может скопировать (секретные — никогда). */
+export function stealableCasts(building: UnitType): UnitType[] {
+  const def = ULTIMATE_REGISTRY.find((u) => u.type === building);
+  if (def === undefined || def.secret === true) return [];
+  return ultCasts(def)
+    .map((c) => c.type)
+    .filter((t) => !UNSTEALABLE_CASTS.has(t));
+}
+
+/**
  * terron 25.08: подмены кнопок панели — «слот такого-то юнита у владельца
  * такой-то ульты показывает вот этот каст». Выводится из реестра, руками не
  * пишется. Читают три поверхности ввода через `client/UltSlots.ts`.
@@ -1892,6 +2099,8 @@ export const ARCHIVED_UNITS: ReadonlySet<UnitType> = new Set([
   UnitType.MinistryOfTruth,
   // Старое «Мирное небо» — 01.09, имя отдано штабу «Неба нашего».
   UnitType.PeacefulSky,
+  // «Перевербовка» — v1 каста Реваншизма, 07.10 заменена «Учебниками истории».
+  UnitType.Recruitment,
 ]);
 
 export function isBuildableType(t: UnitType): boolean {
@@ -1902,7 +2111,7 @@ export function isBuildableType(t: UnitType): boolean {
  * terron 23.08: что показываем в ПАНЕЛИ/МЕНЮ СТРОИТЕЛЬСТВА.
  *
  * ⚠️ Секретные постройки (new-units/CUBE.md) в списки не попадают НИКОГДА — ни
- * до кода, ни после (репорт владельца «какого хуя у меня круг в списке
+ * до кода, ни после (репорт владельца «почему у меня круг в списке
  * построек появился»). Код не «разблокирует кнопку», он разово армит гост:
  * постройка так и остаётся тем, о чём нельзя узнать из интерфейса.
  * Строить их можно (они в `PlayerBuildable`), показывать — нет.
@@ -2050,6 +2259,15 @@ export interface UnitParamsMap {
   [UnitType.DoomTrain]: { targetTile?: number }; // terron: каст — состав смерти
   [UnitType.WalkingCity]: Record<string, never>; // terron: шагающий город (штаб)
   [UnitType.CityTransfer]: { targetTile?: number; troops?: number }; // terron: каст — перенос
+  [UnitType.Espionage]: Record<string, never>; // terron: промышленный шпионаж (штаб)
+  [UnitType.Spy]: { targetTile?: number }; // terron: каст — копия чужой активки
+  [UnitType.LendLease]: Record<string, never>; // terron: ленд-лиз (штаб)
+  [UnitType.DroneSwarm]: Record<string, never>; // terron: рой (штаб)
+  [UnitType.SwarmStrike]: { targetTile?: number; troops?: number }; // terron: каст — налёт (troops = число дронов)
+  [UnitType.JetDrones]: Record<string, never>; // terron: реактивные дроны (штаб)
+  [UnitType.JetDrone]: { targetTile?: number }; // terron: каст — реактивный дрон
+  [UnitType.Recruitment]: { targetTile?: number }; // terron: В АРХИВЕ — перевербовка
+  [UnitType.HistoryTextbooks]: { targetTile?: number }; // terron: каст — учебники истории
   // terron: ЗЕЛЁНЫЕ — гражданский борт: летит к воронке, по прилёту вешает
   // штраф на пустившего. Носим и цель (воронка), и виновника, и вес в
   // ступенях — иначе к моменту прилёта уже не восстановить, чья была ракета.
@@ -2518,6 +2736,40 @@ export interface Player {
   // Есть ли у игрока ЖИВОЕ достроенное ульт-здание данного типа (эффекты
   // банка/авиаштаба/танков работают только пока здание живо).
   hasUltimate(unitType: UnitType): boolean;
+  // terron 07.10: ПРОМЫШЛЕННЫЙ ШПИОНАЖ — украденный «Шпионом» заряд (одно
+  // бесплатное применение; у Терраформинга все три ракеты на один заряд).
+  stolenCasts(): UnitType[];
+  stealCasts(building: UnitType): UnitType[];
+  canStealFrom(target: Player): boolean;
+  // Своя или украденная активка доступна прямо сейчас (все гейты ульт-зданий).
+  castAvailable(cast: UnitType): boolean;
+  // Каст оплачивается украденным зарядом (бесплатно) / потратить заряд.
+  castViaStolen(cast: UnitType): boolean;
+  consumeStolenCast(cast: UnitType): boolean;
+  // terron 07.10: ЛЕНД-ЛИЗ (new-units/LENDLEASE.md).
+  /** Кто положил заряд: Espionage («Шпион») или LendLease (поставка). */
+  stolenSource(): UnitType | null;
+  /** Положить в заряд поставку Ленд-лиза (заряд обязан быть пуст). */
+  receiveLendLease(cast: UnitType): boolean;
+  /** Пассив Ленд-лиза работает: штаб жив и игрок не «Изгой». */
+  lendLeaseActive(): boolean;
+  /** Сколько платить сразу за постройку/апгрейд здания (рассрочка Ленд-лиза). */
+  upfrontCost(type: UnitType, cost: Gold): Gold;
+  /** Непогашенный долг рассрочки (сумма оставшихся платежей). */
+  debtLeft(): Gold;
+  /**
+   * Раз в тик (PlayerExecution): списать платежи рассрочки, срок которых настал
+   * (баланс может уйти в минус), положить новую поставку в пустой заряд и
+   * разослать недострой/достройку зданий при смене статуса «Изгоя».
+   */
+  tickLendLease(): void;
+  /** Здание с недоплаченной рассрочкой под арестом (игрок — «Изгой»). */
+  isUnitArrested(unitId: number): boolean;
+  /** «Изгой»: 3, 2, 1 — уровень по минутам; 0 — не изгой. */
+  outcastLevel(): number;
+  outcastRemainingTicks(): number;
+  /** Доход от торговли с ДРУГИМ игроком после штрафа «Изгоя» (−30/20/10 %). */
+  tradeIncomeAfterSanctions(gold: Gold): Gold;
   // terron: ОЛИМПИЙСКИЕ ИГРЫ — отметка каста (кулдаун).
   markTruce(): void;
   // terron: ЗНАМЯ ПОБЕДЫ — держу ли под знаменем столицу, основанную victim.
@@ -2527,6 +2779,10 @@ export interface Player {
 
   /** terron: РЕВАНШИЗМ — `other` напал на меня первым (я его не трогал). */
   wasAttackedFirstBy(other: Player): boolean;
+  /** terron 07.10: «Учебники истории» — объявить страну давним врагом. */
+  declareHistoricEnemy(other: Player): void;
+  /** Давний враг по «Учебникам истории» (не настоящий обидчик). */
+  isHistoricEnemy(other: Player): boolean;
   /** terron: кто напал на меня первым (smallID) — ховер статуи + статистика. */
   aggressors(): number[];
   /** terron: на кого первым напал я (smallID) — для статистики агрессивности. */
@@ -2550,6 +2806,10 @@ export interface Player {
 
   // Units
   units(...types: UnitType[]): Unit[];
+  /** terron 15.10: сумма уровней ДОСТРОЕННЫХ юнитов типа — без копии списка. */
+  builtUnitLevels(type: UnitType): number;
+  /** Растёт при каждой смене состава/порядка borderTiles(). */
+  borderVersion(): number;
   unitCount(type: UnitType): number;
   unitsConstructed(type: UnitType): number;
   unitsOwned(type: UnitType): number;
@@ -2563,6 +2823,15 @@ export interface Player {
     validTiles?: TileRef[] | null,
   ): TileRef | false;
   buildUnit<T extends UnitType>(
+    type: T,
+    spawnTile: TileRef,
+    params: UnitParams<T>,
+  ): Unit;
+  // terron 13.10: постройка, за которую УЖЕ заплатили (каст списал цену сам,
+  // налёт роя предоплатил дронов, снаряд Доры оплачен при наводке). Не
+  // списывает ничего — раньше такие места делали addGold(cost)+buildUnit,
+  // что при долге Ленд-лиза печатало золото, или платили дважды.
+  buildUnitPrepaid<T extends UnitType>(
     type: T,
     spawnTile: TileRef,
     params: UnitParams<T>,
@@ -2644,6 +2913,11 @@ export interface Player {
   canAttack(tile: TileRef): boolean;
   canAttackPlayer(player: Player, treatAFKFriendly?: boolean): boolean;
   isImmune(): boolean;
+  // terron 14.10: личная защита после позднего входа (захват племени): до
+  // этого тика игрока не атакуют ни люди, ни нации, ни племена, не бьют
+  // ядерками и дронами. 0 = защиты нет.
+  lateJoinImmuneUntil(): number;
+  setLateJoinImmuneUntil(tick: number): void;
 
   createAttack(
     target: Player | TerraNullius,

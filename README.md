@@ -125,7 +125,6 @@ Other commands:
 
 ```bash
 npm run build-prod   # production build (tsc + vite)
-npm test             # tests (Vitest)
 npm run lint         # ESLint
 npm run format       # Prettier
 ```
@@ -140,7 +139,6 @@ Requires **npm 10.9.2+** and a modern browser.
 | `src/client` | rendering (WebGL2), UI (Lit + Tailwind), networking |
 | `src/server` | game server: lobbies, intent relay, match archiving |
 | `resources` | maps, flags, sounds, atlases, languages |
-| `tests` | core, server and client tests |
 
 The simulation runs **on every client**; the server only relays intents: a player
 action becomes an intent, the server bundles intents into a turn, and every client

@@ -1,4 +1,9 @@
 import { Host } from "./PlatformHost";
+import {
+  consumeSkinDemoReturn,
+  endSkinDemo,
+  isSkinDemoActive,
+} from "./SkinDemoState";
 // terron 30.07: НАВИГАЦИЯ БЕЗ ПЕРЕЗАГРУЗКИ ВНУТРИ ИГРОВОЙ ПЛОЩАДКИ.
 //
 // Требование модерации GamePush дословно: «за всю сессию игрока SDK должен
@@ -43,6 +48,11 @@ function onPlatform(): boolean {
  * Возвращает true, если ушли мягко (значит вызывающему делать больше нечего).
  */
 export function softHome(path = "/"): boolean {
+  // terron 06.10: уход из ДЕМО СКИНА ведёт обратно в редактор /skins (там уже
+  // восстановлен черновик), а не на главную.
+  const toSkins = path === "/" && isSkinDemoActive() && consumeSkinDemoReturn();
+  if (isSkinDemoActive()) endSkinDemo();
+  if (toSkins) path = "/skins";
   if (!onPlatform()) {
     window.location.href = path;
     return false;
@@ -69,6 +79,8 @@ export function softHome(path = "/"): boolean {
     // сервером — тогда площадка считала бы раунд идущим. Вызов парный
     // (gameplayActive), повтор безвреден.
     Host.gameplayStop(false);
+    // адрес уже /skins — пусть Main разберёт его и откроет редактор
+    if (toSkins) window.dispatchEvent(new CustomEvent("join-changed"));
   } catch (e) {
     console.warn("[soft-nav] мягкий уход не удался:", e);
   }

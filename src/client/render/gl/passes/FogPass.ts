@@ -18,6 +18,7 @@
  * это косметика для честных клиентов — как и весь остальной UI.
  */
 
+import { mapLayout } from "../utils/MapLayout";
 import {
   TERRON_FOG_VISION_RADIUS,
   TERRON_OURSKY_WAVE_MS,
@@ -199,8 +200,8 @@ export class FogPass {
       filter: number,
     ): { tex: WebGLTexture; fbo: WebGLFramebuffer } => {
       const tex = createTexture2D(gl, {
-        width: mapW,
-        height: mapH,
+        width: mapLayout().texW,
+        height: mapLayout().texH,
         internalFormat: gl.R8,
         format: gl.RED,
         type: gl.UNSIGNED_BYTE,
@@ -310,11 +311,16 @@ export class FogPass {
   /** Союзники + сокомандники локального игрока (smallID). Без самого игрока. */
   setFriendly(friendly: ReadonlySet<number>): void {
     // Дешёвая проверка на равенство — сет меняется редко.
-    if (
-      friendly.size === this.friendlySet.size &&
-      [...friendly].every((id) => this.friendlySet.has(id))
-    ) {
-      return;
+    // terron 14.10 ПАМЯТЬ: без раскладки Set в массив на каждый ход.
+    if (friendly.size === this.friendlySet.size) {
+      let same = true;
+      for (const id of friendly) {
+        if (!this.friendlySet.has(id)) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
     }
     this.friendlySet = new Set(friendly);
     this.rebuildFriendlyLut();
@@ -396,7 +402,7 @@ export class FogPass {
     }
 
     gl.disable(gl.BLEND);
-    gl.viewport(0, 0, this.mapW, this.mapH);
+    gl.viewport(0, 0, mapLayout().texW, mapLayout().texH); // terron 14.10: раскладка карты
 
     // 1. seed: своя/союзная территория
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.seedFbo);
@@ -473,10 +479,8 @@ export class FogPass {
     gl.uniform3f(this.uWave, this.waveCx, this.waveCy, waveRadius);
     gl.uniform1i(this.uRevealCount, this.revealCount);
     if (this.revealCount > 0) {
-      gl.uniform3fv(
-        this.uReveals,
-        this.revealsCpu.subarray(0, this.revealCount * 3),
-      );
+      // terron 14.10: смещение+длина вместо subarray — без объекта на кадр.
+      gl.uniform3fv(this.uReveals, this.revealsCpu, 0, this.revealCount * 3);
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.visTex);

@@ -67,7 +67,7 @@ vec2 worldAt(vec2 uv) {
 uint terrainAt(vec2 world) {
   vec2 uv = world / uMapSize;
   if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0u;
-  return texture(uTerrainTex, uv).r;
+  return texelFetch(uTerrainTex, mapTx(uvTile(uv)), 0).r;
 }
 
 /**

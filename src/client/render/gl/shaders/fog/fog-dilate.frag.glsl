@@ -10,12 +10,15 @@ uniform ivec2 uDir; // (1,0) или (0,1)
 out vec4 fragColor;
 
 void main() {
-  ivec2 tc = ivec2(gl_FragCoord.xy);
-  ivec2 maxC = textureSize(uSrc, 0) - 1;
+  // terron 14.10: тексель FBO → тайл (раскладка карты, MapLayout.ts).
+  ivec2 tcTex = ivec2(gl_FragCoord.xy);
+  if (!txInMap(tcTex)) discard;
+  ivec2 tc = txMap(tcTex);
+  ivec2 maxC = MAP_SZ - 1;
   float m = 0.0;
   for (int i = -FOG_R; i <= FOG_R; i++) {
     ivec2 c = clamp(tc + uDir * i, ivec2(0), maxC);
-    m = max(m, texelFetch(uSrc, c, 0).r);
+    m = max(m, texelFetch(uSrc, mapTx(c), 0).r);
   }
   fragColor = vec4(m, 0.0, 0.0, 1.0);
 }

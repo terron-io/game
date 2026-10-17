@@ -23,6 +23,7 @@ import {
   fairBotPlayerId,
   fairBotVersionOf,
 } from "./fairbot/FairBotRoster";
+import { LateJoinExecution } from "./LateJoinExecution";
 import { MarkDisconnectedExecution } from "./MarkDisconnectedExecution";
 import { MoveWarshipExecution } from "./MoveWarshipExecution";
 import { NationExecution } from "./NationExecution";
@@ -56,6 +57,17 @@ export class Executor {
   }
 
   createExec(intent: StampedIntent): Execution {
+    // terron 14.10: поздний вход — игрока в симе ещё НЕТ (стартовый ростер
+    // собран без него), исполнение само его создаёт. Поэтому до поиска игрока.
+    if (intent.type === "late_join") {
+      return new LateJoinExecution(
+        this.gameID,
+        intent.clientID,
+        intent.username ?? "",
+        intent.clanTag ?? null,
+        intent.tile,
+      );
+    }
     const player = this.mg.playerByClientID(intent.clientID);
     if (!player) {
       console.warn(`player with clientID ${intent.clientID} not found`);

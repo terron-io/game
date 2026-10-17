@@ -13,14 +13,17 @@ out vec4 fragColor;
 uint getOwner(ivec2 c) {
   if (c.x < 0 || c.y < 0 || c.x >= int(uMapSize.x) || c.y >= int(uMapSize.y))
     return 0u;
-  return texelFetch(uTileTex, c, 0).r & uint(OWNER_MASK);
+  return texelFetch(uTileTex, mapTx(c), 0).r & uint(OWNER_MASK);
 }
 
 void main() {
-  ivec2 tc = ivec2(gl_FragCoord.xy);
+  // terron 14.10: тексель FBO → тайл (раскладка карты, MapLayout.ts).
+  ivec2 tcTex = ivec2(gl_FragCoord.xy);
+  if (!txInMap(tcTex)) discard;
+  ivec2 tc = txMap(tcTex);
   if (tc.x >= int(uMapSize.x) || tc.y >= int(uMapSize.y)) discard;
 
-  uint raw = texelFetch(uTileTex, tc, 0).r;
+  uint raw = texelFetch(uTileTex, mapTx(tc), 0).r;
   uint owner = raw & uint(OWNER_MASK);
 
   // --- Border detection ---

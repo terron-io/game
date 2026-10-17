@@ -12,6 +12,7 @@
  * uploads across render frames.
  */
 
+import { mapLayout, uploadMapRows } from "../utils/MapLayout";
 import { UserSettings } from "../../../../core/game/UserSettings";
 import type { TilePair } from "../../types";
 import type { RenderSettings } from "../RenderSettings";
@@ -93,7 +94,17 @@ export class TerritoryPass {
   private skinBBoxCpu: Float32Array; // RGBA32F per owner: minX,minY,maxX,maxY (загружается в skinBBoxTex)
   private needSkinBBox = false; // есть ли хоть один stretch-скин
   private skinBBoxThrottle = 0;
-  private bboxDirty = true; // территории менялись с прошлого скана AABB
+  // terron 15.10 ПЕРФ: рамки растут ПО КАЖДОМУ изменённому тайлу (noteBBox), а
+  // полный скан карты нужен, только когда рамка могла СЖАТЬСЯ (тайл ушёл с края
+  // рамки прежнего владельца) — и не чаще раза в BBOX_RESCAN_FRAMES кадров (~3 с;
+  // до пересчёта растянутая картинка лежит на чуть большей рамке — косметика).
+  // Раньше карта целиком (до 8 млн тайлов) сканировалась каждые 20 кадров всё
+  // время, пока меняются территории, — то есть весь матч, если хоть у кого-то
+  // растянутый скин (а это самый частый режим скина).
+  private bboxFullScanNeeded = true; // полный скан: старт, полная заливка, включение
+  private bboxShrinkStale = false; // рамка какого-то владельца могла сжаться
+  private bboxIncDirty = false; // рамки выросли — залить CPU-копию в текстуру
+  private static readonly BBOX_RESCAN_FRAMES = 180;
 
   private vao: WebGLVertexArrayObject;
   private tileTex: WebGLTexture;
@@ -291,6 +302,7 @@ export class TerritoryPass {
   /** Full tile state upload (on seek). */
   uploadFullTileState(tileState: Uint16Array): void {
     this.cpuTileState.set(tileState);
+    this.bboxFullScanNeeded = true;
     this.clearDripBuckets();
     this.scatter.clear();
     this.fullUploadPending = true;
@@ -300,6 +312,7 @@ export class TerritoryPass {
   /** Live-game path: snapshot the initial tile state and clear pending drip. */
   setLiveRef(tileState: Uint16Array): void {
     this.cpuTileState.set(tileState);
+    this.bboxFullScanNeeded = true;
     this.clearDripBuckets();
     this.scatter.clear();
     this.fullUploadPending = true;
@@ -322,8 +335,10 @@ export class TerritoryPass {
     const w = this.mapW;
     const pending = this.fullUploadPending;
     const borderFn = this.borderPatchConsumer;
+    const track = this.needSkinBBox && !this.bboxFullScanNeeded;
     for (let i = 0; i < changedTiles.length; i++) {
       const tp = changedTiles[i];
+      if (track) this.noteBBox(tp.ref, ts[tp.ref], tp.state);
       ts[tp.ref] = tp.state;
       if (!pending) {
         const x = tp.ref % w;
@@ -386,8 +401,8 @@ export class TerritoryPass {
       const gl = this.gl;
       gl.deleteTexture(this.falloutOwnerTex);
       this.falloutOwnerTex = createTexture2D(gl, {
-        width: this.mapW,
-        height: this.mapH,
+        width: mapLayout().texW, // terron 14.10: раскладка карты (MapLayout.ts)
+        height: mapLayout().texH,
         internalFormat: gl.R16UI,
         format: gl.RED_INTEGER,
         type: gl.UNSIGNED_SHORT,
@@ -443,17 +458,13 @@ export class TerritoryPass {
     src: Uint16Array,
   ): void {
     if (rowCount <= 0) return;
-    const offset = startRow * this.mapW;
-    this.gl.texSubImage2D(
-      this.gl.TEXTURE_2D,
-      0,
-      0,
+    uploadMapRows(
+      this.gl,
       startRow,
-      this.mapW,
-      rowCount,
+      startRow + rowCount - 1,
       this.gl.RED_INTEGER,
       this.gl.UNSIGNED_SHORT,
-      src.subarray(offset, offset + rowCount * this.mapW),
+      src,
     );
   }
 
@@ -469,9 +480,11 @@ export class TerritoryPass {
       const w = this.mapW;
       const pending = this.fullUploadPending;
       const borderFn = this.borderPatchConsumer;
+      const track = this.needSkinBBox && !this.bboxFullScanNeeded;
       for (let i = 0; i < bucket.length; i += 2) {
         const ref = bucket[i];
         const state = bucket[i + 1];
+        if (track) this.noteBBox(ref, ts[ref], state);
         ts[ref] = state;
         if (!pending) {
           const x = ref % w;
@@ -497,6 +510,7 @@ export class TerritoryPass {
     const w = this.mapW;
     const pending = this.fullUploadPending;
     const borderFn = this.borderPatchConsumer;
+    const track = this.needSkinBBox && !this.bboxFullScanNeeded;
     for (let b = 0; b < this.nBuckets; b++) {
       const bucket = this.dripBuckets[b];
       if (bucket.length === 0) continue;
@@ -504,6 +518,7 @@ export class TerritoryPass {
       for (let i = 0; i < bucket.length; i += 2) {
         const ref = bucket[i];
         const state = bucket[i + 1];
+        if (track) this.noteBBox(ref, ts[ref], state);
         ts[ref] = state;
         if (!pending) {
           const x = ref % w;
@@ -558,6 +573,8 @@ export class TerritoryPass {
   ): Uint16Array | null {
     const gl = this.gl;
     if (gl.isContextLost() || w <= 0 || h <= 0) return null;
+    // terron 14.10: в сложенной раскладке окно тайлов ≠ окно текселей — датчик молчит.
+    if (mapLayout().folded) return null;
     const prev = gl.getParameter(
       gl.FRAMEBUFFER_BINDING,
     ) as WebGLFramebuffer | null;
@@ -645,7 +662,55 @@ export class TerritoryPass {
 
   /** terron виральность: включить пересчёт per-owner AABB (нужно для stretch mode 2). */
   setNeedSkinBBox(need: boolean): void {
+    // Пока флаг был снят, рамки не велись — на включении нужен полный скан.
+    if (need && !this.needSkinBBox) this.bboxFullScanNeeded = true;
     this.needSkinBBox = need;
+  }
+
+  /**
+   * terron 15.10: учесть смену владельца тайла в рамках (CPU-копия). Новый
+   * владелец — рамка растёт сразу; прежний — если тайл лежал на краю его рамки,
+   * она могла сжаться: это досчитает редкий полный скан.
+   */
+  private noteBBox(ref: number, oldState: number, newState: number): void {
+    const bb = this.skinBBoxCpu;
+    const maxOwner = bb.length >> 2;
+    const newOwner = newState & OWNER_MASK;
+    const oldOwner = oldState & OWNER_MASK;
+    if (newOwner === oldOwner) return;
+    const w = this.mapW;
+    const x = ref % w;
+    const y = (ref - x) / w;
+    if (oldOwner !== 0 && oldOwner < maxOwner) {
+      const o = oldOwner << 2;
+      if (
+        x === bb[o] ||
+        y === bb[o + 1] ||
+        x + 1 === bb[o + 2] ||
+        y + 1 === bb[o + 3]
+      ) {
+        this.bboxShrinkStale = true;
+      }
+    }
+    if (newOwner !== 0 && newOwner < maxOwner) {
+      const o = newOwner << 2;
+      if (x < bb[o]) {
+        bb[o] = x;
+        this.bboxIncDirty = true;
+      }
+      if (y < bb[o + 1]) {
+        bb[o + 1] = y;
+        this.bboxIncDirty = true;
+      }
+      if (x + 1 > bb[o + 2]) {
+        bb[o + 2] = x + 1;
+        this.bboxIncDirty = true;
+      }
+      if (y + 1 > bb[o + 3]) {
+        bb[o + 3] = y + 1;
+        this.bboxIncDirty = true;
+      }
+    }
   }
 
   /**
@@ -674,6 +739,11 @@ export class TerritoryPass {
       if (x + 1 > bb[off + 2]) bb[off + 2] = x + 1; // +1: AABB включает дальний тайл
       if (y + 1 > bb[off + 3]) bb[off + 3] = y + 1;
     }
+    this.uploadBBoxes();
+  }
+
+  private uploadBBoxes(): void {
+    const bb = this.skinBBoxCpu;
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.skinBBoxTex);
     gl.texSubImage2D(
@@ -701,12 +771,8 @@ export class TerritoryPass {
    */
   flushTileTexture(): "none" | "full" | "scatter" {
     if (!this.tilesDirty) return "none";
-    // terron: тайлы реально меняются → AABB зон устарел (для stretch-скинов mode 2).
-    // Ставим флаг ЗДЕСЬ, а не по возвращаемому значению в draw(): flushTileTexture
-    // зовётся РАНО в кадре (Renderer, для границ/heat) и сбрасывает tilesDirty — к
-    // моменту draw() он уже "none", и bboxDirty не взводился → bbox застревал на
-    // стартовой зоне, флаг покрывал лишь спавн-тайл, остальное = CLAMP к краю.
-    this.bboxDirty = true;
+    // terron 15.10: рамки зон (stretch-скины) ведёт noteBBox на каждой записи
+    // тайла — флаг «пересчитать» отсюда больше не ставится.
     const gl = this.gl;
 
     if (this.fullUploadPending) {
@@ -714,13 +780,10 @@ export class TerritoryPass {
       // any queued scatter patches.
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.tileTex);
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
+      uploadMapRows(
+        gl,
         0,
-        0,
-        0,
-        this.mapW,
-        this.mapH,
+        this.mapH - 1,
         gl.RED_INTEGER,
         gl.UNSIGNED_SHORT,
         this.cpuTileState,
@@ -789,7 +852,6 @@ export class TerritoryPass {
 
   /** Draw territory fill + stale-nuke ground. Blending must be enabled by caller. */
   draw(cameraMatrix: Float32Array): void {
-    // flushTileTexture сам взводит bboxDirty, когда реально флашит тайлы (см. там).
     this.flushTileTexture();
 
     const gl = this.gl;
@@ -822,12 +884,24 @@ export class TerritoryPass {
       this.uSkinTrueColor,
       this.userSettings.skinTrueColors() ? 1 : 0,
     );
-    // terron виральность: per-owner AABB для stretch-скинов. Скан карты ТОЛЬКО когда
-    // территории менялись (bboxDirty) и не чаще раза в ~20 кадров → не лагаем.
-    if (this.needSkinBBox && this.bboxDirty && this.skinBBoxThrottle-- <= 0) {
-      this.skinBBoxThrottle = 20;
-      this.computeAllBBoxes();
-      this.bboxDirty = false;
+    // terron виральность: per-owner AABB для stretch-скинов.
+    // 15.10: полный скан — только на старте/полной заливке или когда рамка могла
+    // сжаться (не чаще раза в BBOX_RESCAN_FRAMES); рост рамок ведёт noteBBox.
+    if (this.needSkinBBox) {
+      if (this.skinBBoxThrottle > 0) this.skinBBoxThrottle--;
+      if (
+        this.bboxFullScanNeeded ||
+        (this.bboxShrinkStale && this.skinBBoxThrottle === 0)
+      ) {
+        this.skinBBoxThrottle = TerritoryPass.BBOX_RESCAN_FRAMES;
+        this.computeAllBBoxes();
+        this.bboxFullScanNeeded = false;
+        this.bboxShrinkStale = false;
+        this.bboxIncDirty = false;
+      } else if (this.bboxIncDirty) {
+        this.uploadBBoxes();
+        this.bboxIncDirty = false;
+      }
     }
 
     gl.activeTexture(gl.TEXTURE0);

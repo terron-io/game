@@ -15,6 +15,15 @@ import { TileRef } from "../game/GameMap";
 import { PseudoRandom } from "../PseudoRandom";
 import { assertNever } from "../Util";
 import { FlatBinaryHeap } from "./utils/FlatBinaryHeap"; // adjust path if needed
+import type { AttackLogicResult } from "../configuration/Config";
+
+// terron 15.10 ПАМЯТЬ: общий приёмник attackLogic — значения сразу
+// разбираются в локальные, ссылку никто не хранит.
+const ATTACK_LOGIC_SCRATCH: AttackLogicResult = {
+  attackerTroopLoss: 0,
+  defenderTroopLoss: 0,
+  tilesPerTickUsed: 0,
+};
 
 const malusForRetreat = 25;
 export class AttackExecution implements Execution {
@@ -236,6 +245,21 @@ export class AttackExecution implements Execution {
       return;
     }
 
+    // terron 13.10: Олимпийское перемирие и «Передышка» отзывают атаки через
+    // orderRetreat(), а довести отзыв до конца было некому (его делает только
+    // RetreatExecution по приказу игрока) — атака висела «отступающей» вечно,
+    // войска заперты, отмена недоступна. Мир → атака снимается сразу, без
+    // штрафа за отступление (игрок его не выбирал).
+    if (
+      targetPlayer !== null &&
+      (this.mg.truceActive() ||
+        this.mg.respiteActive(this._owner) ||
+        this.mg.respiteActive(targetPlayer))
+    ) {
+      this.retreat();
+      return;
+    }
+
     if (this.attack.retreating()) {
       return;
     }
@@ -289,12 +313,11 @@ export class AttackExecution implements Execution {
       const tileToConquer = this.toConquer.dequeueTile();
       this.attack.removeBorderTile(tileToConquer);
 
-      let onBorder = false;
-      this.mg.forEachNeighbor(tileToConquer, (n) => {
-        if (!onBorder && this.mg.owner(n) === this._owner) {
-          onBorder = true;
-        }
-      });
+      // terron 14.10 ПАМЯТЬ: колбэк — метод-поле, а не замыкание на КАЖДЫЙ
+      // захваченный тайл (миллионы за матч). Логика прежняя.
+      this.onBorderFound = false;
+      this.mg.forEachNeighbor(tileToConquer, this.markOnBorder);
+      const onBorder = this.onBorderFound;
       if (this.mg.owner(tileToConquer) !== this.target || !onBorder) {
         continue;
       }
@@ -310,6 +333,7 @@ export class AttackExecution implements Execution {
           this._owner,
           this.target,
           tileToConquer,
+          ATTACK_LOGIC_SCRATCH,
         );
       numTilesPerTick -= tilesPerTickUsed;
       troopCount -= attackerTroopLoss;
@@ -344,6 +368,12 @@ export class AttackExecution implements Execution {
   }
 
   private neighborTickNow = 0;
+  private onBorderFound = false;
+  private readonly markOnBorder = (n: TileRef): void => {
+    if (!this.onBorderFound && this.mg.owner(n) === this._owner) {
+      this.onBorderFound = true;
+    }
+  };
   private ownedByMeCount = 0;
   private readonly countOwnedByMe = (n: TileRef): void => {
     if (this.mg.owner(n) === this._owner) {

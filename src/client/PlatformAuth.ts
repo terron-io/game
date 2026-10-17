@@ -62,7 +62,7 @@ export async function platformSignIn(): Promise<boolean> {
  *
  * ⚠️ Тот же фасад, что у рекламы и входа: `LangSelector` спрашивал язык ТОЛЬКО
  * у GamePush, поэтому в сборке под другую площадку язык не применялся вовсе
- * (репорт владельца 30.08: «переключение языков ты проебал»).
+ * (репорт владельца 30.08: «переключение языков ты сломал»).
  */
 export async function platformLanguage(
   timeoutMs = 1500,

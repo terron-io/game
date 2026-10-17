@@ -324,10 +324,19 @@ export interface PlayerUpdate {
   // terron: ультимейты — зафиксированный выбор (undefined = ещё не выбрал).
   // new-units/ULTIMATES.md
   ultimateChoice?: UnitType;
+  // terron 07.10: ПРОМЫШЛЕННЫЙ ШПИОНАЖ — скопированные активки (только растут).
+  stolenCasts?: UnitType[];
+  // terron 07.10: ЛЕНД-ЛИЗ — чей заряд (шпион / поставка), тик конца «Изгоя»
+  // (0 — не был) и непогашенный долг рассрочки.
+  stolenSource?: UnitType;
+  outcastUntil?: number;
+  debtLeft?: number;
   // terron 23.08: ПИРАТСТВО — тик, когда можно будет купить следующую лодку.
   // Это ОТКАТ ИГРОКА, а не здания, поэтому едет тут; интерфейс показывает его
   // тем же циферблатом, что и перезарядку шахт (client/Cooldowns.ts).
   pirateShipReadyAt?: number;
+  // terron 14.10: тик конца личной защиты позднего входа (0 — не было).
+  lateJoinImmuneUntil?: number;
   // terron: ультимейты — суммарные метрики за матч (тултип слота ульты).
   ultStolen?: number;
   ultStolenGained?: number;

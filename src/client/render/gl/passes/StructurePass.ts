@@ -22,9 +22,13 @@ import {
   UT_CITY,
   UT_CLOSED_COUNTRY,
   UT_DEFENSE_POST,
+  UT_ESPIONAGE,
   UT_FACTORY,
   UT_FANATICISM,
   UT_FORTIFICATIONS,
+  UT_LEND_LEASE,
+  UT_DRONE_SWARM,
+  UT_JET_DRONES,
   UT_FUEL,
   UT_GREENS,
   UT_INDUSTRIAL_REVOLUTION,
@@ -110,7 +114,7 @@ const STRUCTURE_ORDER = [
   // нефтяную вышку, и на карте площадка выглядела ЧУЖИМ зданием — репорт
   // владельца «вместо своей иконки чужая».
   UT_SPACEPORT,
-  // terron 23.08 (репорт владельца «какого хуя у нас ещё есть ульты с
+  // terron 23.08 (репорт владельца «почему у нас ещё есть ульты с
   // заглушками вместо спрайтов?»): колонки 24-33 — СВОИ картинки тем ультам,
   // что делили чужие. Порядок обязан совпадать с порядком колонок в
   // icon-atlas.png (см. scripts, атлас перерисован в этом же заходе).
@@ -138,6 +142,18 @@ const STRUCTURE_ORDER = [
   // terron 24.08: ШАГАЮЩИЙ ГОРОД — колонка 36 (дом на двух ногах),
   // new-units/gen-walking-assets.py. Спека WALKING.md.
   UT_WALKING_CITY,
+  // terron 07.10: ПРОМЫШЛЕННЫЙ ШПИОНАЖ — колонка 38 (шестерня под лупой),
+  // new-units/gen-espionage-assets.py. Спека SPY.md.
+  UT_ESPIONAGE,
+  // terron 07.10: ЛЕНД-ЛИЗ — колонка 39 (ящик на парашюте),
+  // new-units/gen-lendlease-assets.py. Спека LENDLEASE.md.
+  UT_LEND_LEASE,
+  // terron 07.10: РОЙ — колонка 40 (три дрона клином),
+  // new-units/gen-swarm-assets.py. Спека SWARM.md.
+  UT_DRONE_SWARM,
+  // terron 07.10: РЕАКТИВНЫЕ ДРОНЫ — колонка 41 (дрон с реактивным следом),
+  // new-units/gen-jetdrone-assets.py. Спека JETDRONE.md.
+  UT_JET_DRONES,
 ] as const;
 
 const ATLAS_COLS = STRUCTURE_ORDER.length;
@@ -193,6 +209,8 @@ export function structureProgramSources(): [string, string] {
 }
 
 export class StructurePass {
+  private readonly shapeScalesBuf = new Float32Array(ATLAS_COLS);
+  private readonly iconFillsBuf = new Float32Array(ATLAS_COLS);
   private gl: WebGL2RenderingContext;
   private settings: RenderSettings;
   private program: WebGLProgram;
@@ -572,8 +590,10 @@ export class StructurePass {
     gl.uniform1f(this.uIconGrowZoom, ss.iconGrowZoom);
 
     // Build per-structure uniform arrays from settings, ordered by atlas column
-    const scales = new Float32Array(ATLAS_COLS);
-    const fills = new Float32Array(ATLAS_COLS);
+    // terron 14.10: два постоянных буфера вместо новых на каждый кадр (draw
+    // идёт и дважды за кадр при тумане); значения перезаписываем полностью.
+    const scales = this.shapeScalesBuf;
+    const fills = this.iconFillsBuf;
     for (let i = 0; i < STRUCTURE_ORDER.length; i++) {
       const cfg = ss.shapes[STRUCTURE_ORDER[i]];
       scales[i] = cfg?.scale ?? 1.0;

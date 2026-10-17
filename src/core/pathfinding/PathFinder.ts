@@ -77,6 +77,54 @@ function sharedWaterChain(game: Game): PathFinder<TileRef> {
   return chain;
 }
 
+/**
+ * terron 15.10 ПЕРФ: кэш маршрутов «тайл → тайл» поверх общей водной цепочки.
+ * Торговые лодки ходят между одними и теми же портами, и каждый рейс заново
+ * гнал A* по воде + сглаживание (профиль боевого реплея New World: ~3 % всего
+ * времени симуляции). Цепочка одна на версию водного графа, поэтому при той же
+ * версии маршрут A → B всегда один и тот же — кэш его не меняет (хэши реплея
+ * сверены). Только для торговых лодок: у охотников цель движется, ключи не
+ * повторяются. Кэш держит СВОЮ копию и отдаёт копии — потребители путь
+ * правят (TradeShipExecution делает unshift).
+ */
+const ROUTE_CACHE_MAX = 4096;
+
+class RouteCacheFinder implements PathFinder<TileRef> {
+  private readonly routes = new Map<number, TileRef[] | null>();
+  constructor(
+    private readonly inner: PathFinder<TileRef>,
+    private readonly mapSize: number,
+  ) {}
+
+  findPath(from: TileRef | TileRef[], to: TileRef): TileRef[] | null {
+    if (typeof from !== "number") return this.inner.findPath(from, to);
+    const key = from * this.mapSize + to;
+    const hit = this.routes.get(key);
+    if (hit !== undefined) return hit === null ? null : hit.slice();
+    const res = this.inner.findPath(from, to);
+    if (this.routes.size >= ROUTE_CACHE_MAX) this.routes.clear();
+    this.routes.set(key, res === null ? null : res.slice());
+    return res;
+  }
+}
+
+const _routeChainCache = new WeakMap<
+  Game,
+  { version: number; chain: PathFinder<TileRef> }
+>();
+
+function sharedRouteChain(game: Game): PathFinder<TileRef> {
+  const version = game.waterGraphVersion();
+  const cached = _routeChainCache.get(game);
+  if (cached && cached.version === version) return cached.chain;
+  const chain = new RouteCacheFinder(
+    sharedWaterChain(game),
+    game.width() * game.height(),
+  );
+  _routeChainCache.set(game, { version, chain });
+  return chain;
+}
+
 // terron: ПИРАТСТВО — «Блокада»: для кораблей, которым зона блокады ЗАКРЫТА,
 // путь считается по КОПИИ мини-карты, где тайлы флага помечены сушей. Кэш по
 // ключу «версия воды:версия блокад:набор закрытых тайлов» — зоны меняются редко
@@ -178,9 +226,11 @@ export class WaterPathFinder implements SteppingPathFinder<TileRef> {
     // меняет проходимость). Параметр оставлен: он есть у всех вызовов, а
     // выкидывать его = трогать десяток экзекуций ради нуля пользы.
     private _owner: Player | null = null,
+    // terron 15.10: кэш маршрутов (см. RouteCacheFinder) — торговым лодкам.
+    private _cacheRoutes = false,
   ) {
     this.stepper = new PathFinderStepper(
-      sharedWaterChain(game),
+      this.chain(),
       tileStepperConfig(game),
     );
     this._waterGraphVersion = game.waterGraphVersion();
@@ -218,10 +268,16 @@ export class WaterPathFinder implements SteppingPathFinder<TileRef> {
     // which forces an A* re-run on the next call against the new graph.
     this._waterGraphVersion = v;
     this.stepper = new PathFinderStepper(
-      sharedWaterChain(this.game),
+      this.chain(),
       tileStepperConfig(this.game),
     );
     this._rebuilt = true;
+  }
+
+  private chain(): PathFinder<TileRef> {
+    return this._cacheRoutes
+      ? sharedRouteChain(this.game)
+      : sharedWaterChain(this.game);
   }
 
   next(from: TileRef, to: TileRef, dist?: number): PathResult<TileRef> {

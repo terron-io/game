@@ -46,10 +46,17 @@ export class TrailManager {
 
   private _dirtyRowMin = Infinity;
   private _dirtyRowMax = -1;
+  // terron 14.10 ПАМЯТЬ: карта тронутых строк. Диапазон min..max у двух лодок
+  // на разных концах карты = вся карта в GPU каждый ход; карта строк — только
+  // их строки. Два буфера по очереди (takeDirtyRows), как у RailroadCache.
+  private dirtyRows: Uint8Array;
+  private dirtyRowsSpare: Uint8Array;
 
   constructor(mapW: number, mapH: number) {
     this.mapW = mapW;
     this.trailState = new Uint8Array(mapW * mapH);
+    this.dirtyRows = new Uint8Array(mapH);
+    this.dirtyRowsSpare = new Uint8Array(mapH);
   }
 
   getTrailState(): Uint8Array {
@@ -64,13 +71,29 @@ export class TrailManager {
   }
 
   clearDirtyRows(): void {
+    if (this._dirtyRowMax >= 0) {
+      this.dirtyRows.fill(0, this._dirtyRowMin, this._dirtyRowMax + 1);
+    }
     this._dirtyRowMin = Infinity;
     this._dirtyRowMax = -1;
+  }
+
+  /**
+   * Отдать карту строк, тронутых с прошлого clearDirtyRows, и начать новую.
+   * Читать синхронно: отданный буфер обнулится через один вызов.
+   */
+  takeDirtyRows(): Uint8Array {
+    const out = this.dirtyRows;
+    this.dirtyRows = this.dirtyRowsSpare;
+    this.dirtyRowsSpare = out;
+    this.dirtyRows.fill(0);
+    return out;
   }
 
   reset(): void {
     this.unitTrails.clear();
     this.trailState.fill(0);
+    this.dirtyRows.fill(0);
     this._dirtyRowMin = Infinity;
     this._dirtyRowMax = -1;
   }
@@ -149,9 +172,10 @@ export class TrailManager {
   }
 
   private clearDeadUnits(units: Map<number, UnitState>): void {
-    for (const [id, trail] of this.unitTrails) {
+    // terron 15.10 телефоны: по ключам, без пары [id, trail] на каждый след за тик.
+    for (const id of this.unitTrails.keys()) {
       if (units.has(id)) continue;
-      const deadTiles = trail.tiles;
+      const deadTiles = this.unitTrails.get(id)!.tiles;
       for (const ref of deadTiles) this.stamp(ref, 0);
       this.unitTrails.delete(id);
       // Repaint any tiles that overlap surviving trails
@@ -166,6 +190,7 @@ export class TrailManager {
   private stamp(ref: number, ownerID: number): void {
     this.trailState[ref] = ownerID;
     const row = (ref / this.mapW) | 0;
+    this.dirtyRows[row] = 1;
     if (row < this._dirtyRowMin) this._dirtyRowMin = row;
     if (row > this._dirtyRowMax) this._dirtyRowMax = row;
   }

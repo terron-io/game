@@ -36,7 +36,12 @@ export type GhostKind =
  * Юниты, у которых превью рисует канвас-оверлей (SplitPreviewController).
  * Крестик им не нужен — иначе получится два госта об одном и том же.
  */
-const OWN_PREVIEW: readonly UnitType[] = [UnitType.Split, UnitType.Blockade];
+const OWN_PREVIEW: readonly UnitType[] = [
+  UnitType.Split,
+  UnitType.Blockade,
+  // terron 07.10: круг налёта роя с плавающими точками (SplitPreviewController).
+  UnitType.SwarmStrike,
+];
 
 /**
  * Юниты, у которых гост — ИКОНКА ПОД КУРСОРОМ (её рисует

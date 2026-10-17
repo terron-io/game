@@ -10,6 +10,7 @@
  * is fixed regardless of patch count.
  */
 
+import { mapLayout } from "../utils/MapLayout";
 import { createProgram } from "../utils/GlUtils";
 
 import fragSrc from "../shaders/map-overlay/tile-scatter.frag.glsl?raw";
@@ -103,14 +104,17 @@ export class TileScatterPass {
 
     const floats = this.patchCount * FLOATS_PER_PATCH;
     const byteCount = floats * 4;
-    const view = this.patchData.subarray(0, floats);
-
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
     if (byteCount > this.gpuCapacityBytes) {
-      gl.bufferData(gl.ARRAY_BUFFER, view, gl.STREAM_DRAW);
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        this.patchData.subarray(0, floats),
+        gl.STREAM_DRAW,
+      );
       this.gpuCapacityBytes = byteCount;
     } else {
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, view);
+      // terron 14.10: смещение+длина вместо subarray — без объекта на кадр.
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.patchData, 0, floats);
     }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
@@ -129,7 +133,7 @@ export class TileScatterPass {
       this.tileTex,
       0,
     );
-    gl.viewport(0, 0, this.mapW, this.mapH);
+    gl.viewport(0, 0, mapLayout().texW, mapLayout().texH); // terron 14.10: раскладка карты
     gl.disable(gl.BLEND);
 
     gl.useProgram(this.program);

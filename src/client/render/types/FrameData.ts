@@ -43,6 +43,11 @@ export interface FrameData {
    */
   readonly changedTiles?: TilePair[] | null;
   readonly railroadDirty: boolean;
+  /**
+   * terron 14.10: строки, тронутые за тик (1 = перезалить). null = «залей всё».
+   * Читать синхронно в этом же тике — буфер переиспользуется.
+   */
+  readonly railroadDirtyRows?: Uint8Array | null;
   readonly revealedRailTiles: number[];
 
   /**
@@ -53,6 +58,8 @@ export interface FrameData {
    */
   readonly trailDirtyRowMin: number;
   readonly trailDirtyRowMax: number;
+  /** terron 14.10: тронутые строки следов внутри [min, max] (1 = перезалить). */
+  readonly trailDirtyRows?: Uint8Array | null;
 
   /**
    * terron: скины пепла — «чей пепел» per tile (биты 0-11 smallID бомбившего,

@@ -124,7 +124,8 @@ export class GameRunner {
   private playerViewData: Record<PlayerID, NameViewData> = {};
   // terron ПЕРФ (12.07): тик последнего батч-пересчёта имён — игроки без
   // изменений территории с тех пор пропускаются (см. executeNextTick).
-  private lastNamesTick = -1;
+  private nameEvalTick = new Map<PlayerID, number>();
+  private static readonly NAME_SLOTS = 3;
   // terron ПЕРФ ДОГОНА (26.07, возвращено 21.08): backlog ходов, выше которого
   // считаем, что «догоняем» и можем экономить на ВИДОВОЙ работе. 20 тиков = 2с
   // отставания: сетевые лаги под порог не попадают, режим включается только на
@@ -264,24 +265,38 @@ export class GameRunner {
       // слались клиенту каждый тик (в матче на 400 наций — сотни мёртвых
       // записей до конца игры; name-pass их прячет по isAlive, но это лишний
       // payload+память). Чистим: перед пересчётом выкидываем мёртвых.
+      // terron 15.10 ПЕРФ: нации и племена — по очереди, треть за раз (каждый
+      // раз в ~3 с), люди — каждую секунду. Замер реплея New World: место ника
+      // 3 % времени симуляции, почти всё — сотни наций, у которых земля
+      // меняется постоянно. Метка «когда пересчитывали» — СВОЯ у игрока: общая
+      // потеряла бы тех, кто пропустил свою очередь.
+      const slot = ((this.game.ticks() / 10) | 0) % GameRunner.NAME_SLOTS;
+      const now = this.game.ticks();
       const alive = new Set<PlayerID>();
       for (const p of this.game.players()) {
-        alive.add(p.id());
+        const id = p.id();
+        alive.add(id);
         if (
           force ||
-          this.playerViewData[p.id()] === undefined ||
+          this.playerViewData[id] === undefined ||
           // В догоне — реже (evalChanged), а не никогда: см. выше.
-          (evalChanged && p.lastTileChange() >= this.lastNamesTick)
+          (evalChanged &&
+            (p.type() === PlayerType.Human ||
+              p.smallID() % GameRunner.NAME_SLOTS === slot) &&
+            p.lastTileChange() >= (this.nameEvalTick.get(id) ?? -1))
         ) {
-          this.playerViewData[p.id()] = placeName(this.game, p);
+          this.playerViewData[id] = placeName(this.game, p);
+          // Метка — только когда реально пересчитали: земля, сменившаяся в
+          // пропущенных тиках, не выпадет из следующего пересчёта.
+          this.nameEvalTick.set(id, now);
         }
       }
       for (const id of Object.keys(this.playerViewData)) {
-        if (!alive.has(id)) delete this.playerViewData[id];
+        if (!alive.has(id)) {
+          delete this.playerViewData[id];
+          this.nameEvalTick.delete(id);
+        }
       }
-      // Метку сдвигаем, только если изменения реально проверяли: иначе земля,
-      // сменившаяся в пропущенных тиках догона, выпала бы из пересчёта.
-      if (force || evalChanged) this.lastNamesTick = this.game.ticks();
       namesChanged = true;
     }
 

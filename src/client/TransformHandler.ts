@@ -53,6 +53,53 @@ export class TransformHandler {
 
   public updateCanvasBoundingRect() {
     this._boundingRect = this.canvas.getBoundingClientRect();
+    this.applyPendingCenter();
+  }
+
+  /**
+   * terron 15.10: «показать всю карту», отложенное до первого НЕНУЛЕВОГО
+   * размера окна. Если вкладка/кадр грузится скрытой (фоновая вкладка, iframe
+   * площадки в скрытом контейнере, WebView апки, перезагрузка в пейне), окно в
+   * этот момент 0×0: centerAll делил на ноль — масштаб 0, смещение ∞, первый же
+   * зум давал ∞−∞ = NaN, и карта оставалась ЧЁРНОЙ до перезагрузки (сим и
+   * интерфейс при этом жили). Поймано на деве: камера GL с offset NaN.
+   */
+  private pendingCenterFit: number | null = null;
+
+  private applyPendingCenter(): void {
+    if (this.pendingCenterFit === null) return;
+    const r = this.boundingRect();
+    if (!r.width || !r.height) return;
+    const fit = this.pendingCenterFit;
+    this.pendingCenterFit = null;
+    this.centerAll(fit);
+  }
+
+  /**
+   * Второй рубеж: камера с нечисловым состоянием (NaN/∞ из любого пути) не
+   * имеет права гасить карту навсегда — сбрасываем на «всю карту». Зовётся
+   * перед каждой передачей камеры в рендер (дёшево: три проверки).
+   */
+  ensureFiniteCamera(): void {
+    this.applyPendingCenter();
+    if (
+      Number.isFinite(this.offsetX) &&
+      Number.isFinite(this.offsetY) &&
+      Number.isFinite(this.scale) &&
+      this.scale > 0
+    ) {
+      return;
+    }
+    const r = this.boundingRect();
+    if (r.width && r.height) {
+      this.centerAll(0.9);
+    } else {
+      this.offsetX = 0;
+      this.offsetY = 0;
+      this.scale = 1;
+      this.pendingCenterFit = 0.9;
+    }
+    this.changed = true;
   }
 
   boundingRect(): DOMRect {
@@ -415,6 +462,12 @@ export class TransformHandler {
     const vpHeight = this.boundingRect().height;
     const mapWidth = this.game.width();
     const mapHeight = this.game.height();
+    // 15.10: окно ещё 0×0 — центрируем, как только появится размер.
+    if (!vpWidth || !vpHeight || !mapWidth || !mapHeight) {
+      this.pendingCenterFit = fit;
+      return;
+    }
+    this.pendingCenterFit = null;
 
     const scHor = (vpWidth / mapWidth) * fit;
     const scVer = (vpHeight / mapHeight) * fit;

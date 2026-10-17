@@ -399,6 +399,15 @@ const UNIT_NAME_I18N: Partial<Record<UnitType, string>> = {
   [UnitType.VictoryBanner]: "unit_type.victory_banner",
   [UnitType.PeacePalace]: "unit_type.peace_palace",
   [UnitType.Pact]: "unit_type.pact",
+  [UnitType.Espionage]: "unit_type.espionage", // terron 07.10: шпионаж
+  [UnitType.Spy]: "unit_type.spy",
+  [UnitType.LendLease]: "unit_type.lend_lease", // terron 07.10: ленд-лиз
+  [UnitType.DroneSwarm]: "unit_type.drone_swarm", // terron 07.10: рой
+  [UnitType.SwarmStrike]: "unit_type.swarm_strike",
+  [UnitType.JetDrones]: "unit_type.jet_drones", // terron 07.10: реактивные дроны
+  [UnitType.JetDrone]: "unit_type.jet_drone",
+  [UnitType.Recruitment]: "unit_type.recruitment", // terron 07.10: В АРХИВЕ (v1 каста Реваншизма)
+  [UnitType.HistoryTextbooks]: "unit_type.history_textbooks", // terron 07.10: каст Реваншизма v2
   [UnitType.Greens]: "unit_type.greens",
   [UnitType.Catastrophe]: "unit_type.catastrophe",
   [UnitType.NuclearPlant]: "unit_type.nuclear_plant",

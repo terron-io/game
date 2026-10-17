@@ -128,7 +128,9 @@ const RELOAD_TICKS: Partial<
       game.config().SAMCooldown(),
       game.myPlayer()?.hasUltimate(UnitType.OurSky) ?? false,
     ),
-  [UnitType.Airport]: (game) => game.config().AirportDroneCooldown(),
+  // terron 12.10: перезарядка дрона зависит от уровня аэропорта.
+  [UnitType.Airport]: (game, unit) =>
+    game.config().AirportDroneCooldown(unit?.level()),
   [UnitType.RailGun]: () => TERRON_RAILGUN_RELOAD_TICKS,
 };
 

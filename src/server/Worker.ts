@@ -286,6 +286,8 @@ export async function startWorker() {
     game?.holdRotation();
     res.json({
       exists: game !== null,
+      // terron 06.10: матч уже закончен (победитель объявлен) — клиент идёт в реплей.
+      ended: game?.hasWinner() ?? false,
     });
   });
 

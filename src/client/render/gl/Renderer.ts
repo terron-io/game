@@ -74,6 +74,11 @@ import { TerritoryPass } from "./passes/TerritoryPass";
 import { TrailPass } from "./passes/TrailPass";
 import { UnitPass } from "./passes/UnitPass";
 import { WorldTextPass } from "./passes/WorldTextPass";
+import {
+  phoneSaverArm,
+  phoneSaverDprCap,
+  type PhoneSaverArm,
+} from "./PhoneSaver";
 import { createRenderSettings, type RenderSettings } from "./RenderSettings";
 import { AffiliationPalette } from "./utils/Affiliation";
 import { getPaletteSize } from "./utils/ColorUtils";
@@ -91,6 +96,7 @@ import {
   type GPUResources,
 } from "./utils/GpuResources";
 import { HeatManager } from "./utils/HeatManager";
+import { computeMapLayout, setMapLayout } from "./utils/MapLayout";
 import { eagerProgramPairs } from "./utils/ProgramRegistry";
 import { FALLOUT_BIT } from "./utils/TileCodec";
 import { DEFAULT_VOID_COLOR, type RGB, type VisualStyle } from "./VisualStyles";
@@ -553,6 +559,25 @@ export class GPURenderer {
     this.mapW = mapW;
     this.mapH = mapH;
 
+    // terron 14.10: карта шире лимита текстур устройства (4096 у части
+    // телефонов) — складываем текстуры карты в несколько рядов (MapLayout.ts).
+    // ?fold=N / localStorage terron_fold_max — принудительный лимит для проверки
+    // на обычной машине.
+    const maxTex = Math.min(
+      gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
+      forcedFoldLimit(),
+    );
+    const layout = computeMapLayout(mapW, mapH, maxTex);
+    setMapLayout(layout);
+    void import("../../Health").then(({ noteMapTexture }) =>
+      noteMapTexture(maxTex, layout.folded),
+    );
+    if (layout.folded) {
+      console.info(
+        `[GL] карта ${mapW}×${mapH} сложена в ${layout.texW}×${layout.texH} (лимит текстуры ${maxTex})`,
+      );
+    }
+
     this.camera = new Camera(mapW, mapH);
 
     // --- Terrain (static) ---
@@ -682,7 +707,25 @@ export class GPURenderer {
     // terron 11.09: имя растеризатора известно только с живым контекстом, а капы
     // применялись в начале конструктора — переприменяем до сборки пассов, чтобы
     // на программном растеризаторе свет и блум не создавались вовсе.
-    if (GPURenderer.softwareRenderer) {
+    // terron 07.10: эксперимент «облегчённая графика на телефоне» — нужны имя
+    // видеокарты (живой контекст) и размер карты, поэтому решаем здесь, до
+    // первого resize и сборки пассов.
+    GPURenderer.phoneSaver = phoneSaverArm({
+      coarse:
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(pointer: coarse)").matches,
+      mapWidth: mapW,
+      mapHeight: mapH,
+      gpu: this.gpuRendererName,
+      iosApp: GPURenderer.inIosApp(),
+    });
+    if (typeof window !== "undefined") {
+      (
+        window as unknown as { __terronPhoneSaver?: string | null }
+      ).__terronPhoneSaver = GPURenderer.phoneSaver;
+    }
+    if (GPURenderer.softwareRenderer || GPURenderer.phoneSaver !== null) {
       GPURenderer.applyGraphicsCaps(this.settings);
     }
     this.buildPhases.шейдеры = Math.round(performance.now() - phaseMark);
@@ -862,6 +905,14 @@ export class GPURenderer {
     this.worldTextPass.setMapWidth(this.mapW);
 
     this.buildPhases.пассы = Math.round(performance.now() - phaseMark);
+    // terron 04.10: снимок рендера для надгробия tab_died (Health.matchContext
+    // зовёт раз в 5 с) — размер бэкбуфера, DPR, юниты, развёрнут ли фоллаут.
+    // Через window, как __terronMap: Health грузится лениво, цикл не заводим.
+    if (typeof window !== "undefined") {
+      (
+        window as unknown as { __terronRenderSnap?: () => object }
+      ).__terronRenderSnap = () => this.lossSnapshot();
+    }
 
     // --- Scene capture target (for night composite) ---
     const sceneTex = gl.createTexture()!;
@@ -1057,6 +1108,22 @@ export class GPURenderer {
    * как safeMode — железо между матчами не меняется.
    */
   static softwareRenderer = false;
+  /** terron 07.10: плечо эксперимента «облегчённая графика на телефоне»
+   *  (PhoneSaver.ts) — null вне эксперимента. Ставится на каждую сборку рендера:
+   *  карта у следующего матча другая. */
+  static phoneSaver: PhoneSaverArm | null = null;
+
+  /** Страница внутри нашей iOS-апки (мост Capacitor на живом сайте). */
+  static inIosApp(): boolean {
+    try {
+      const cap = (
+        window as unknown as { Capacitor?: { getPlatform?: () => string } }
+      ).Capacitor;
+      return cap?.getPlatform?.() === "ios";
+    } catch {
+      return false;
+    }
+  }
   private static readonly SOFTWARE_GPU_RE =
     /basic render driver|swiftshader|llvmpipe|softpipe|software rasterizer/i;
   /** Ручной тумблер «Лёгкая графика» (UserSettings LIGHT_GRAPHICS_KEY; setBool пишет "true"). */
@@ -1077,6 +1144,7 @@ export class GPURenderer {
     if (
       GPURenderer.safeMode ||
       GPURenderer.softwareRenderer ||
+      GPURenderer.phoneSaver !== null ||
       GPURenderer.lightGraphicsChosen()
     ) {
       settings.lighting.enabled = false;
@@ -1115,6 +1183,7 @@ export class GPURenderer {
   }
   /** UNMASKED_RENDERER живого контекста (мемо) — слабое интегрированное Intel. */
   private weakGpuMemo: boolean | null = null;
+  private gpuRendererName = "";
   private weakIntelGpu(): boolean {
     if (this.weakGpuMemo !== null) return this.weakGpuMemo;
     this.weakGpuMemo = false;
@@ -1125,6 +1194,7 @@ export class GPURenderer {
         : "";
       // Отдаём имя видеокарты телеметрии: без него отказы шейдеров приходят
       // безымянными и разбирать их не по чему (разбор хелса 01.09).
+      this.gpuRendererName = r;
       if (r !== "") {
         void import("../../Health").then(({ noteGpuName }) => noteGpuName(r));
         // terron 11.09: программный растеризатор — см. softwareRenderer.
@@ -1197,6 +1267,10 @@ export class GPURenderer {
       style: this.mapStylePass !== null,
       units: units.size,
       nukes,
+      heat: this.heatManager.isFullSize(),
+      skins: this.skinAtlas.layerCount,
+      skinDim: this.skinAtlas.dim,
+      ps: GPURenderer.phoneSaver,
     };
   }
 
@@ -1226,7 +1300,17 @@ export class GPURenderer {
     // terron 11.09: без GPU каждый пиксель бэкбуфера считает CPU — режем
     // жёстче любого Intel, ×0.5 сразу (четверть пикселей), не дожидаясь потери.
     if (GPURenderer.softwareRenderer) return Math.min(dpr, 0.5);
-    if (coarse) return Math.min(dpr, low ? (hardLoss ? 1.0 : 1.5) : 2);
+    if (coarse) {
+      if (low) return Math.min(dpr, hardLoss ? 1.0 : 1.5);
+      // terron 07.10: эксперимент PhoneSaver — 1.5 вместо 2.
+      // terron 14.10: в iOS-апке на больших картах — 1.0 (PhoneSaver.ts).
+      return Math.min(
+        dpr,
+        GPURenderer.phoneSaver !== null
+          ? phoneSaverDprCap(GPURenderer.phoneSaver)
+          : 2,
+      );
+    }
     if (low) return Math.min(dpr, hardLoss ? 0.5 : 0.75);
     return dpr;
   }
@@ -1342,9 +1426,15 @@ export class GPURenderer {
     trailState: Uint8Array,
     dirtyRowMin: number,
     dirtyRowMax: number,
+    dirtyRows?: Uint8Array | null,
   ): void {
     this.bumpActivity();
-    this.trailPass.applyLiveDelta(trailState, dirtyRowMin, dirtyRowMax);
+    this.trailPass.applyLiveDelta(
+      trailState,
+      dirtyRowMin,
+      dirtyRowMax,
+      dirtyRows,
+    );
   }
 
   // terron: скины пепла — буфер «чей пепел» в TerritoryPass (там его сэмплит
@@ -1443,19 +1533,49 @@ export class GPURenderer {
     const off = smallID * 2;
     this.skinAnchorCpu[off] = x;
     this.skinAnchorCpu[off + 1] = y;
+    // terron 15.10 ПЕРФ: заливка — один раз перед кадром (flushSkinTables).
+    // Раньше КАЖДЫЙ спавн лил всю таблицу (на всю палитру): в ход, где
+    // встают сотни наций, — сотни заливок подряд (прод perf_summary: шаг
+    // «spawns» p90 ≈ 110 мс на десктопе).
+    this.skinAnchorDirty = true;
+  }
+
+  private skinAnchorDirty = false;
+  private skinParamsDirty = false;
+
+  /** Таблицы якорей и режимов скинов — в текстуры, если менялись. */
+  private flushSkinTables(): void {
     const gl = this.gl;
-    gl.bindTexture(gl.TEXTURE_2D, this.skinAnchorTex);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      getPaletteSize(),
-      1,
-      gl.RG_INTEGER,
-      gl.UNSIGNED_SHORT,
-      this.skinAnchorCpu,
-    );
+    if (this.skinAnchorDirty) {
+      this.skinAnchorDirty = false;
+      gl.bindTexture(gl.TEXTURE_2D, this.skinAnchorTex);
+      gl.texSubImage2D(
+        gl.TEXTURE_2D,
+        0,
+        0,
+        0,
+        getPaletteSize(),
+        1,
+        gl.RG_INTEGER,
+        gl.UNSIGNED_SHORT,
+        this.skinAnchorCpu,
+      );
+    }
+    if (this.skinParamsDirty) {
+      this.skinParamsDirty = false;
+      gl.bindTexture(gl.TEXTURE_2D, this.skinParamsTex);
+      gl.texSubImage2D(
+        gl.TEXTURE_2D,
+        0,
+        0,
+        0,
+        getPaletteSize(),
+        1,
+        gl.RGBA,
+        gl.FLOAT,
+        this.skinParamsCpu,
+      );
+    }
   }
 
   /**
@@ -1536,9 +1656,9 @@ export class GPURenderer {
     );
   }
 
-  uploadRailroadState(data: Uint8Array): void {
+  uploadRailroadState(data: Uint8Array, dirtyRows?: Uint8Array | null): void {
     // Первая ж/д на карте — здесь пасс и рождается (зовётся только на изменениях).
-    this.railroad().uploadRailroadState(data);
+    this.railroad().uploadRailroadState(data, dirtyRows);
   }
 
   // Закрытая страна: фильтр без аллокации карты на каждый тик — два буфера
@@ -1707,6 +1827,12 @@ export class GPURenderer {
     if (refs.length === 0) return;
     // Террейн теперь ОДНА общая текстура — RailroadPass/FogPass видят дельту сами.
     this.terrainPass.applyTerrainDelta(refs, terrainBytes);
+  }
+
+  /** terron 15.10: строки рельефа участками — смена рельефа за ход. */
+  applyTerrainRows(terrainBytes: Uint8Array, rowRuns: readonly number[]): void {
+    if (rowRuns.length === 0) return;
+    this.terrainPass.applyTerrainRows(terrainBytes, rowRuns);
   }
 
   /** Вся карта рельефа одним вызовом (перезаливка после потери контекста). */
@@ -2012,19 +2138,8 @@ export class GPURenderer {
     this.skinParamsCpu[off + 1] = tileTiles;
     this.skinParamsCpu[off + 2] = dim;
     this.skinParamsCpu[off + 3] = aspect > 0.01 ? aspect : 1; // mode 4: imgW/imgH
-    const gl = this.gl;
-    gl.bindTexture(gl.TEXTURE_2D, this.skinParamsTex);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      getPaletteSize(),
-      1,
-      gl.RGBA,
-      gl.FLOAT,
-      this.skinParamsCpu,
-    );
+    // 15.10: заливка — перед кадром (flushSkinTables), а не на каждого игрока.
+    this.skinParamsDirty = true;
     // mode 2 (stretch) требует per-owner AABB → включаем пересчёт, если есть ХОТЬ ОДИН
     // stretch-скин (скины ставятся на старте; держать флаг весь матч дёшево).
     if (mode === 2) this.anyStretchSkin = true;
@@ -2200,6 +2315,7 @@ export class GPURenderer {
   }
 
   private uploadTextures(): void {
+    this.flushSkinTables();
     if (this.altView) this.affiliationPalette.flush();
     if (this.inSpawnPhase || this.pendingVisibilityFlush) {
       this.pendingVisibilityFlush = false;
@@ -2469,6 +2585,11 @@ export class GPURenderer {
       this.nukeTrajectory();
       this.nukeTelegraph();
       this.coordinateGrid();
+      // 15.10: шейдер распада фоллаута — отправить на сборку сейчас, без
+      // ожидания; заберёт его первая ядерка (HeatManager.ensureFullSize).
+      if (!this.heatManager.isFullSize()) {
+        prewarmPrograms(this.gl, [HeatManager.decayProgramSources()]);
+      }
     } catch (e) {
       // Прогрев — необязателен: не вышло, соберётся при первом использовании.
       console.warn("[GL] прогрев ленивых пассов пропущен", e);
@@ -2477,6 +2598,10 @@ export class GPURenderer {
 
   dispose(): void {
     this.stopLoop();
+    if (typeof window !== "undefined") {
+      delete (window as unknown as { __terronRenderSnap?: unknown })
+        .__terronRenderSnap;
+    }
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", this.onVisibility);
     }
@@ -2537,5 +2662,16 @@ export class GPURenderer {
     }
     this.lastUnits = new Map();
     this.lastStructures = new Map();
+  }
+}
+
+/** Принудительный лимит текстур для проверки складывания (только дев/отладка). */
+function forcedFoldLimit(): number {
+  try {
+    const q = new URLSearchParams(location.search).get("fold");
+    const v = Number(q ?? localStorage.getItem("terron_fold_max") ?? "");
+    return Number.isFinite(v) && v >= 64 ? v : Infinity;
+  } catch {
+    return Infinity;
   }
 }

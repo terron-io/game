@@ -23,6 +23,11 @@ export interface TextProgramTextures {
   playerData: WebGLTexture;
 }
 
+/** Исходники программы ников — одни на сборку и на прогрев (ProgramRegistry). */
+export function textProgramSources(): [string, string] {
+  return [shaderSrc(nameVertSrc, { MAX_CHARS, LINES_PER_PLAYER }), nameFragSrc];
+}
+
 export class TextProgram {
   private gl: WebGL2RenderingContext;
   private program: WebGLProgram;
@@ -69,11 +74,7 @@ export class TextProgram {
     this.textures = textures;
     this.distanceRange = atlas.distanceRange;
 
-    this.program = createProgram(
-      gl,
-      shaderSrc(nameVertSrc, { MAX_CHARS, LINES_PER_PLAYER }),
-      nameFragSrc,
-    );
+    this.program = createProgram(gl, ...textProgramSources());
 
     // Texture unit bindings
     gl.useProgram(this.program);

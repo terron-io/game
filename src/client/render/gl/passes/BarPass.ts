@@ -54,6 +54,11 @@ export class BarPass {
   private healthCount = 0;
   private progressData: Float32Array;
   private progressCount = 0;
+  // terron 15.10 ЛАГИ ТЕЛЕФОНОВ: полоски меняются раз в ход (updateBars), а
+  // заливались в GPU на КАЖДОМ кадре (60/с) — да ещё дважды в один буфер. Теперь
+  // здоровье и стройка лежат в двух половинах буфера и льются один раз после
+  // updateBars; кадр только переключает смещение атрибута.
+  private barsDirty = true;
 
   private mapW: number;
   private warshipMaxHealth: number;
@@ -105,7 +110,7 @@ export class BarPass {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
     gl.bufferData(
       gl.ARRAY_BUFFER,
-      this.maxBars * BYTES_PER_INSTANCE,
+      2 * this.maxBars * BYTES_PER_INSTANCE,
       gl.DYNAMIC_DRAW,
     );
     gl.enableVertexAttribArray(1);
@@ -132,6 +137,7 @@ export class BarPass {
   ): void {
     this.healthCount = 0;
     this.progressCount = 0;
+    this.barsDirty = true;
 
     // --- Health bars (warships) ---
     for (const unit of mobileUnits.values()) {
@@ -187,16 +193,34 @@ export class BarPass {
     gl.uniform3f(this.uColorGreen, b.colorGreenR, b.colorGreenG, b.colorGreenB);
     gl.bindVertexArray(this.vao);
 
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
+    if (this.barsDirty) {
+      this.barsDirty = false;
+      if (this.healthCount > 0) {
+        gl.bufferSubData(
+          gl.ARRAY_BUFFER,
+          0,
+          this.healthData,
+          0,
+          this.healthCount * FLOATS_PER_INSTANCE,
+        );
+      }
+      if (this.progressCount > 0) {
+        gl.bufferSubData(
+          gl.ARRAY_BUFFER,
+          this.maxBars * BYTES_PER_INSTANCE,
+          this.progressData,
+          0,
+          this.progressCount * FLOATS_PER_INSTANCE,
+        );
+      }
+    }
+
     // Health bars
     if (this.healthCount > 0) {
       gl.uniform2f(this.uBarSize, b.healthBarW, b.healthBarH);
       gl.uniform2f(this.uBarOffset, -b.healthBarW / 2, b.healthBarOffsetY);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
-      gl.bufferSubData(
-        gl.ARRAY_BUFFER,
-        0,
-        this.healthData.subarray(0, this.healthCount * FLOATS_PER_INSTANCE),
-      );
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, BYTES_PER_INSTANCE, 0);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.healthCount);
     }
 
@@ -204,11 +228,13 @@ export class BarPass {
     if (this.progressCount > 0) {
       gl.uniform2f(this.uBarSize, b.progressBarW, b.progressBarH);
       gl.uniform2f(this.uBarOffset, -b.progressBarW / 2, b.progressBarOffsetY);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
-      gl.bufferSubData(
-        gl.ARRAY_BUFFER,
-        0,
-        this.progressData.subarray(0, this.progressCount * FLOATS_PER_INSTANCE),
+      gl.vertexAttribPointer(
+        1,
+        3,
+        gl.FLOAT,
+        false,
+        BYTES_PER_INSTANCE,
+        this.maxBars * BYTES_PER_INSTANCE,
       );
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.progressCount);
     }

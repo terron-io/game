@@ -6,6 +6,7 @@ layout(location = 0) in vec2 aPos;
 // Per-instance: worldX, worldY, cursorX, charCode
 layout(location = 1) in vec4 aInst;
 layout(location = 2) in float aAtlasIdx;
+layout(location = 3) in float aShapeScale; // размер иконки этого типа
 
 uniform sampler2D uGlyphMetrics;  // CHAR_RANGE x 2, RGBA32F
 
@@ -16,6 +17,7 @@ uniform float uZoom;
 uniform float uIconSize;
 uniform float uDotsThreshold;
 uniform float uScaleFactor;
+uniform float uIconGrowZoom;
 
 // Text sizing
 uniform float uFontSize;
@@ -33,10 +35,14 @@ void main() {
   float cursorX = aInst.z;
   int charCode  = int(aInst.w);
 
-  // Same icon scale logic as structure.vert.glsl
+  // Same icon scale logic as structure.vert.glsl — ВКЛЮЧАЯ рост после
+  // uIconGrowZoom: без него иконка при приближении росла, а цифра оставалась
+  // над краем маленькой иконки и пряталась под большой (terron 15.10 вечер).
   float iconScale;
   if (uZoom <= uDotsThreshold) {
     iconScale = 0.0;  // hidden in dots mode
+  } else if (uZoom >= uIconGrowZoom) {
+    iconScale = uZoom / uIconGrowZoom;
   } else {
     iconScale = min(1.0, uZoom / uScaleFactor);
   }
@@ -51,10 +57,13 @@ void main() {
   vAlive = 1.0;
   vAtlasIdx = aAtlasIdx;
 
-  float halfIconSize = uIconSize * iconScale * 0.5 / uZoom;
+  // Цифра — того же размера, что раньше (по базовой иконке), а ставится над
+  // краем РЕАЛЬНОЙ иконки этого типа (×aShapeScale).
+  float baseHalf = uIconSize * iconScale * 0.5 / uZoom;
+  float halfIconSize = baseHalf * max(aShapeScale, 0.01);
 
   // Level text scale: proportional to icon size
-  float levelScale = halfIconSize * uLevelScale / uFontSize;
+  float levelScale = baseHalf * uLevelScale / uFontSize;
 
   // Glyph metrics from data texture
   vec4 m0 = texelFetch(uGlyphMetrics, ivec2(charCode, 0), 0); // xadvance, xoffset, yoffset, width

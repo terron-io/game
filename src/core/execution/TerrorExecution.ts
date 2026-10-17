@@ -28,6 +28,8 @@ export class TerrorExecution implements Execution {
   private untilTick = 0;
   private period = 0;
   private nextBlast = 0;
+  // terron 07.10: применён за счёт украденного заряда (Промышленный шпионаж).
+  private viaStolen = false;
   private random: PseudoRandom;
 
   constructor(
@@ -60,6 +62,7 @@ export class TerrorExecution implements Execution {
       const spend = Math.max(1, Math.min(have, Math.floor(this.troops)));
       const ratio = spend / have;
       this.target = owner as Player;
+      this.viaStolen = this.player.castViaStolen(UnitType.Terror);
       const cost = this.mg.unitInfo(UnitType.Terror).cost(this.mg, this.player);
       this.player.removeGold(cost);
       this.player.removeTroops(spend);
@@ -80,7 +83,11 @@ export class TerrorExecution implements Execution {
     if (
       ticks >= this.untilTick ||
       !this.target.isAlive() ||
-      !this.player.hasUltimate(UnitType.Fanaticism)
+      // terron 07.10: украденный «Шпионом» Террор — разовое применение: заряд
+      // уже потрачен, поэтому живёт он от штаба шпионажа, а не от Фанатизма.
+      !(this.viaStolen
+        ? this.player.hasUltimate(UnitType.Espionage)
+        : this.player.hasUltimate(UnitType.Fanaticism))
     ) {
       this.active = false;
       return;

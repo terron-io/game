@@ -24,6 +24,7 @@ import { PublicGameInfo, PublicGames } from "../core/Schemas";
 import { getApiBase } from "./Api";
 import "./components/IOSAddToHomeScreenBanner";
 import { uiIcon } from "./components/ui/UiIcon";
+import { isNoNukesConfig } from "./GoldenNoNukes";
 import { reportHealth } from "./Health";
 import { HostLobbyModal } from "./HostLobbyModal";
 import { JoinLobbyModal } from "./JoinLobbyModal";
@@ -607,9 +608,14 @@ export class GameModeSelector extends LitElement {
           ? compact
             ? L("АЛМАЗНЫЙ", "DIAMOND")
             : L("АЛМАЗНЫЙ МАТЧ", "DIAMOND MATCH")
-          : compact
-            ? L("ЗОЛОТОЙ", "GOLD")
-            : L("ЗОЛОТОЙ МАТЧ", "GOLDEN MATCH");
+          : // terron 06.10: золотой на :30 — без ядерок, это видно уже на вкладке.
+            isNoNukesConfig(lobby.gameConfig)
+            ? compact
+              ? L("БЕЗ ЯДЕРОК", "NO NUKES")
+              : L("ЗОЛОТОЙ · БЕЗ ЯДЕРОК", "GOLD · NO NUKES")
+            : compact
+              ? L("ЗОЛОТОЙ", "GOLD")
+              : L("ЗОЛОТОЙ МАТЧ", "GOLDEN MATCH");
     // Без лишних пробелов: на телефоне вкладка обрезала таймер (репорт владельца
     // 29.07). Иконка алмаза + «+N» и так читаются как награда.
     // ⚠️ На узком экране вкладок ТРИ, и слово в каждую не влезает — там вместо
@@ -619,10 +625,7 @@ export class GameModeSelector extends LitElement {
     return html`<span class="lobby-tab-full">${title}</span>
       <span class="lobby-tab-short">${kind === "diamond" ? "💎" : "⭐"}</span>
       <span class="golden-note-reward"
-        >+${reward}<img
-          class="golden-gem"
-          src=${bloodDiamondIcon}
-          alt=""
+        >+${reward}<img class="golden-gem" src=${bloodDiamondIcon} alt=""
       /></span>`;
   }
 

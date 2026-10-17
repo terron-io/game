@@ -5,10 +5,11 @@
 //      «качество трафика»: зашло → нажали играть → сыграли → выиграли + глубина
 //      (сколько матчей и сколько времени в матче в среднем с источника).
 //
-// Источник (from/utm/...) сворачиваем в ОДИН токен (юзеру «похер что from что utm»):
+// Источник (from/utm/...) сворачиваем в ОДИН токен (юзеру «всё равно, from или utm»):
 // utm_source || from || src || utm_medium || referrer-host || "direct". First-touch.
 import { getApiBase } from "./Api";
 import { getDeviceID } from "./Auth";
+import { isSkinDemoActive } from "./SkinDemoState";
 
 const YM_ID = 109773286; // = index.html
 const SRC_KEY = "terron_src"; // first-touch источник трафика (localStorage)
@@ -128,13 +129,36 @@ const UNRESOLVED_SOURCES = new Set([
   "direct",
 ]);
 
+// terron 06.10: PARTNER — это не одна площадка, а партнёрская сеть GamePush
+// (Пикабу, woman.ru, aif.ru, каталог самого GamePush…). SDK отвечает одним
+// словом, и всё сваливалось в `gp_partner`. Сам сайт GamePush кладёт в адрес
+// нашего кадра: `?_platform-key=gp-9&game_url=https://games.woman.ru/…` →
+// метка `gp_partner.woman.ru`. Читаем при загрузке модуля: роутер SPA чистит
+// адрес раньше, чем поднимается SDK. Нет `game_url` — берём `_platform-key`.
+const PARTNER_SITE = partnerSiteFromUrl();
+
+function partnerSiteFromUrl(): string {
+  try {
+    const p = new URL(window.location.href).searchParams;
+    const gameUrl = p.get("game_url");
+    if (gameUrl) {
+      const h = new URL(gameUrl).hostname.replace(/^(www|games|m)\./, "");
+      if (h) return h;
+    }
+    return p.get("_platform-key") ?? "";
+  } catch {
+    return "";
+  }
+}
+
 /** Уточнить источник именем площадки. `type` — как у SDK: YANDEX/VK_PLAY/PIKABU. */
 export function refineSourceFromPlatform(type: unknown): void {
   if (typeof type !== "string") return;
   const t = type.trim().toUpperCase();
   // NONE — песочница GamePush: площадки под нами нет, врать нечего.
   if (!t || t === "NONE") return;
-  const token = clean("gp_" + t.toLowerCase());
+  const site = t === "PARTNER" && PARTNER_SITE ? "." + PARTNER_SITE : "";
+  const token = clean("gp_" + t.toLowerCase() + site);
   try {
     const cur = (localStorage.getItem(SRC_KEY) || "").toLowerCase();
     if (cur && !UNRESOLVED_SOURCES.has(cur)) return;
@@ -495,6 +519,8 @@ let outcomeSent = false;
 
 /** Матч реально начался для игрока («поиграл хоть сколько-то»). */
 export function trackMatchStart(): void {
+  // terron 06.10: демо скина — примерка, не матч; воронку не трогаем
+  if (isSkinDemoActive()) return;
   matchStartMs = Date.now();
   outcomeSent = false;
   spawnedSent = false; // спавн всегда после старта — веха ждёт этот матч
@@ -518,6 +544,8 @@ export function trackMatchOutcome(outcome: MatchOutcome): void {
   // «прогресс сохраняется»). Вне площадки — no-op. Импорт ленивый: Analytics
   // грузится очень рано, тянуть за собой SDK-модуль незачем.
   void import("./PlatformHost").then(({ Host }) => Host.recordMatch(outcome));
+  // terron 07.10: Android-апка считает матчи для просьбы об отзыве (вне апки no-op).
+  void import("./AndroidApp").then((m) => m.noteMatchEnd(outcome));
 }
 
 /**

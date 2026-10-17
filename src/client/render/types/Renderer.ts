@@ -81,8 +81,15 @@ export interface PlayerState {
   airborneAssaultsBuilt?: number;
   // terron: ультимейты — зафиксированный выбор (строка UnitType).
   ultimateChoice?: string;
+  /** terron 07.10: ШПИОНАЖ — скопированные активки. */
+  stolenCasts?: string[];
+  /** terron 07.10: ЛЕНД-ЛИЗ — чей заряд, тик конца «Изгоя», долг рассрочки. */
+  stolenSource?: string;
+  outcastUntil?: number;
+  debtLeft?: number;
   /** terron: ПИРАТСТВО — тик, когда можно купить следующую лодку. */
   pirateShipReadyAt?: number;
+  lateJoinImmuneUntil?: number; // terron 14.10: поздний вход
   // terron: ультимейты — суммарные метрики за матч (тултип слота ульты).
   ultStolen?: number;
   ultStolenGained?: number;

@@ -1066,24 +1066,20 @@ export class GameImpl implements Game {
     return this._terraNullius;
   }
 
+  // terron 15.10 ПАМЯТЬ: сжатие на месте вместо нового массива на каждом
+  // ходе (тысячи исполнителей на большой карте). Порядок прежний; ссылку на
+  // this.execs наружу не отдаём (executions() возвращает копию).
   removeInactiveExecutions(): void {
-    const activeExecs: Execution[] = [];
-    for (const exec of this.execs) {
-      if (this.inSpawnPhase()) {
-        if (exec.activeDuringSpawnPhase()) {
-          if (exec.isActive()) {
-            activeExecs.push(exec);
-          }
-        } else {
-          activeExecs.push(exec);
-        }
-      } else {
-        if (exec.isActive()) {
-          activeExecs.push(exec);
-        }
-      }
+    const execs = this.execs;
+    const spawn = this.inSpawnPhase();
+    let k = 0;
+    for (let i = 0; i < execs.length; i++) {
+      const exec = execs[i];
+      const keep =
+        spawn && !exec.activeDuringSpawnPhase() ? true : exec.isActive();
+      if (keep) execs[k++] = exec;
     }
-    this.execs = activeExecs;
+    execs.length = k;
   }
 
   players(): Player[] {
@@ -1223,7 +1219,7 @@ export class GameImpl implements Game {
     if (previousOwner.isPlayer()) {
       previousOwner._lastTileChange = this._ticks;
       previousOwner._tiles.delete(tile);
-      previousOwner._borderTiles.delete(tile);
+      if (previousOwner._borderTiles.delete(tile)) previousOwner._borderVersion++;
       // вклад захватчика в «съедение» этого игрока — для пропорционального дележа
       // золота за завоевание (conquerPlayer)
       const sid = owner.smallID();
@@ -1252,7 +1248,7 @@ export class GameImpl implements Game {
     const previousOwner = this.owner(tile) as PlayerImpl;
     previousOwner._lastTileChange = this._ticks;
     previousOwner._tiles.delete(tile);
-    previousOwner._borderTiles.delete(tile);
+    if (previousOwner._borderTiles.delete(tile)) previousOwner._borderVersion++;
 
     this._map.setOwnerID(tile, 0);
     this.updateBorders(tile);
@@ -1269,10 +1265,15 @@ export class GameImpl implements Game {
     const ownerId = this._map.ownerID(t);
     if (ownerId === 0) return;
     const owner = this._playersBySmallID[ownerId - 1] as PlayerImpl;
+    // _borderVersion — только при РЕАЛЬНОЙ смене состава (кэш берега десанта
+    // в SpatialQuery.closestShoreByWater сверяется по нему).
+    const border = owner._borderTiles;
     if (this.calcIsBorder(t, ownerId)) {
-      owner._borderTiles.add(t);
-    } else {
-      owner._borderTiles.delete(t);
+      const n = border.size;
+      border.add(t);
+      if (border.size !== n) owner._borderVersion++;
+    } else if (border.delete(t)) {
+      owner._borderVersion++;
     }
   };
 
@@ -1793,7 +1794,15 @@ export class GameImpl implements Game {
   sharedWaterComponents(player: Player): Set<number> | null {
     return this._sharedWaterCache.get(player);
   }
+  // terron 13.10: жертва завоёвывается ОДИН раз. AttackExecution зовёт
+  // conquerPlayer на каждый захваченный тайл, пока у жертвы < 100 тайлов; если
+  // у неё остался отрезанный клочок, золото войны, «съедение» и +1 ФФА-рейтинга
+  // начислялись снова и снова (ночной разбор 13.10).
+  private readonly _conqueredOnce = new Set<number>();
+
   conquerPlayer(conqueror: Player, conquered: Player) {
+    if (this._conqueredOnce.has(conquered.smallID())) return;
+    this._conqueredOnce.add(conquered.smallID());
     if (conquered.isDisconnected() && conqueror.isOnSameTeam(conquered)) {
       const ships = conquered
         .units()

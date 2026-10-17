@@ -2,6 +2,7 @@
  * WebGL2 utility functions: shader compilation, texture creation, VAO helpers.
  */
 import { camDiag } from "../../../CamDiag";
+import { mapLayoutGlsl } from "./MapLayout";
 // terron: репорт 20.07 (Intel UHD / ANGLE D3D11) пришёл как голое «Shader
 // compile error:» с ПУСТЫМ логом — понять, какой из ~30 пассов упал, было
 // нечем. Тег вытаскиваем из самого исходника: первый комментарий или первое
@@ -73,11 +74,24 @@ function programKey(vertSrc: string, fragSrc: string): string {
   // Ключ — полные тексты обоих исходников: коллизия исключена, а промах
   // (например, если реестр разошёлся с пассом) просто вернёт нас на обычный
   // путь сборки. Режим отказа безопасный: теряется ускорение, не корректность.
-  return `${vertSrc}\u0000${fragSrc}`;
+  return `${mapLayoutGlsl()}\u0000${vertSrc}\u0000${fragSrc}`;
 }
 
 function cacheKey(type: number, source: string): string {
-  return `${type}\u0000${source}`;
+  // Раскладка карты входит в ключ: тот же исходник на сложенной карте —
+  // другой шейдер (см. withMapLayout).
+  return `${type}\u0000${mapLayoutGlsl()}\u0000${source}`;
+}
+
+/**
+ * terron 14.10: дописать в шейдер mapTx/txMap (utils/MapLayout.ts) сразу после
+ * строки #version. Неиспользуемые функции драйвер выбросит сам; на обычной
+ * карте это тождественные функции, поведение прежнее.
+ */
+export function withMapLayout(source: string): string {
+  const nl = source.indexOf("\n");
+  if (nl < 0 || !source.startsWith("#version")) return source;
+  return source.slice(0, nl + 1) + mapLayoutGlsl() + source.slice(nl + 1);
 }
 
 /** Кэш привязан к контексту: при новом/восстановленном GL старые шейдеры мертвы. */
@@ -139,7 +153,7 @@ export function prewarmShaders(gl: WebGL2RenderingContext): void {
       if (shaderCache.has(key)) continue;
       const shader = gl.createShader(type);
       if (!shader) continue;
-      gl.shaderSource(shader, source);
+      gl.shaderSource(shader, withMapLayout(source));
       gl.compileShader(shader); // СТАТУС НЕ СПРАШИВАЕМ — в этом весь смысл
       shaderCache.set(key, shader);
     }
@@ -170,8 +184,13 @@ export function prewarmPrograms(
     for (const [vertSrc, fragSrc] of pairs) {
       const key = programKey(vertSrc, fragSrc);
       if (programCache.has(key)) continue;
-      const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
-      const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+      // terron 15.10: компиляцию тоже отправляем БЕЗ проверки статуса. Раньше
+      // здесь стоял compileShader — для исходников с #define (террейн,
+      // территория, границы, фоллаут…) их нет в кэше prewarmShaders, и он
+      // ждал КАЖДУЮ компиляцию по очереди. Ошибку разберёт createProgram.
+      const vs = submitShader(gl, gl.VERTEX_SHADER, vertSrc);
+      const fs = submitShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+      if (!vs || !fs) continue;
       const program = gl.createProgram();
       if (!program) continue;
       gl.attachShader(program, vs);
@@ -185,13 +204,30 @@ export function prewarmPrograms(
   }
 }
 
+/** Отправить исходник на компиляцию без проверки статуса (или взять из кэша). */
+function submitShader(
+  gl: WebGL2RenderingContext,
+  type: number,
+  source: string,
+): WebGLShader | null {
+  const key = cacheKey(type, source);
+  const cached = shaderCache.get(key);
+  if (cached !== undefined) return cached;
+  const shader = gl.createShader(type);
+  if (!shader) return null;
+  gl.shaderSource(shader, withMapLayout(source));
+  gl.compileShader(shader); // СТАТУС НЕ СПРАШИВАЕМ
+  shaderCache.set(key, shader);
+  return shader;
+}
+
 function compileOnce(
   gl: WebGL2RenderingContext,
   type: number,
   source: string,
 ): { shader: WebGLShader } | { error: string } {
   const shader = gl.createShader(type)!;
-  gl.shaderSource(shader, source);
+  gl.shaderSource(shader, withMapLayout(source));
   gl.compileShader(shader);
   if (gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
     return { shader };
@@ -359,8 +395,73 @@ export function createProgram(
       ? `(пустой лог; contextLost=${gl.isContextLost()}, glError=${gl.getError()}, программа #${programsBuilt + 1})`
       : "";
   throw new Error(
-    `Program link error [${shaderTag(fragSrc)}] ${why}\n${first.error}`,
+    `Program link error [${shaderTag(fragSrc)}] ${why} ${linkDiag(gl, vertSrc, fragSrc)}\n${first.error}`,
   );
+}
+
+/**
+ * terron 04.10 (отладка Adreno): что знаем о сорвавшейся линковке, помимо
+ * пустого лога. Компиляция при этом прошла (иначе была бы compile error), а
+ * ANGLE откладывает настоящую компиляцию драйвером до линковки — значит отказ
+ * драйвера на исходнике. Пишем: тег вершинника, размеры исходников, включена
+ * ли параллельная компиляция, сколько программ уже собрано из прогрева.
+ */
+function linkDiag(
+  gl: WebGL2RenderingContext,
+  vertSrc: string,
+  fragSrc: string,
+): string {
+  const par = gl.getExtension("KHR_parallel_shader_compile") ? 1 : 0;
+  return `[vs: ${shaderTag(vertSrc)}; len ${vertSrc.length}/${fragSrc.length}; par=${par}; прогрев ${prewarmHits}/${prewarmHits + prewarmMisses}]`;
+}
+
+/**
+ * Программа с запасным вариантом исходников: основной не слинковался → пробуем
+ * запасной (тот же эффект, совместимый с капризными драйверами), и в любом
+ * случае шлём в телеметрию `gl_program_fallback` — по ней видно, помогает ли
+ * запасной на конкретном железе. Не вышло и с ним — бросаем ОСНОВНУЮ ошибку
+ * (её текст уже разбирают отчёты и модалка).
+ */
+export function createProgramWithFallback(
+  gl: WebGL2RenderingContext,
+  label: string,
+  primary: readonly [string, string],
+  fallback: readonly [string, string],
+): WebGLProgram {
+  try {
+    return createProgram(gl, primary[0], primary[1]);
+  } catch (primaryErr) {
+    if (gl.isContextLost()) throw primaryErr;
+    const first = String((primaryErr as Error)?.message ?? primaryErr).slice(
+      0,
+      300,
+    );
+    try {
+      const prog = createProgram(gl, fallback[0], fallback[1]);
+      console.warn(`[GL] ${label}: основной не собрался, работает запасной`);
+      reportFallback(label, true, first);
+      return prog;
+    } catch (fallbackErr) {
+      reportFallback(
+        label,
+        false,
+        first + " || " + String((fallbackErr as Error)?.message ?? "").slice(0, 300),
+      );
+      throw primaryErr;
+    }
+  }
+}
+
+function reportFallback(label: string, ok: boolean, detail: string): void {
+  void import("../../../Health")
+    .then(({ reportHealth }) =>
+      reportHealth(
+        "gl_program_fallback",
+        `${label} ${ok ? "запасной ОК" : "запасной тоже упал"}: ${detail}`,
+        { label, ok },
+      ),
+    )
+    .catch(() => {});
 }
 
 export interface TextureOpts {

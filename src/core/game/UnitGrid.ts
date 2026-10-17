@@ -28,11 +28,6 @@ export class UnitGrid {
       );
   }
 
-  // Get grid coordinates from pixel coordinates
-  private getGridCoords(x: number, y: number): [number, number] {
-    return [Math.floor(x / this.cellSize), Math.floor(y / this.cellSize)];
-  }
-
   /** Колонка ячейки сетки по тайлу — без кортежа и без вызова GameMap. */
   private cellX(tile: TileRef): number {
     return Math.floor((tile % this.w) / this.cellSize);
@@ -106,11 +101,19 @@ export class UnitGrid {
   }
 
   // Compute the exact cells in range of tile
-  private getCellsInRange(tile: TileRef, range: number) {
+  // terron 15.10 ПАМЯТЬ: границы пишутся в поля (без кортежа и объекта на каждый
+  // запрос — запрос идёт и на каждый захваченный тайл). Вызывающий ОБЯЗАН сразу
+  // скопировать их в локальные: предикаты могут снова опросить сетку.
+  private cSX = 0;
+  private cEX = 0;
+  private cSY = 0;
+  private cEY = 0;
+  private getCellsInRange(tile: TileRef, range: number): void {
     const x = this.gm.x(tile);
     const y = this.gm.y(tile);
     const cellSize = this.cellSize;
-    const [gridX, gridY] = this.getGridCoords(x, y);
+    const gridX = Math.floor(x / cellSize);
+    const gridY = Math.floor(y / cellSize);
     const startGridX = Math.max(
       0,
       gridX - Math.ceil((range - (x % cellSize)) / cellSize),
@@ -128,7 +131,10 @@ export class UnitGrid {
       gridY + Math.ceil((range - (cellSize - (y % cellSize))) / cellSize),
     );
 
-    return { startGridX, endGridX, startGridY, endGridY };
+    this.cSX = startGridX;
+    this.cEX = endGridX;
+    this.cSY = startGridY;
+    this.cEY = endGridY;
   }
 
   private squaredDistanceFromTile(
@@ -158,10 +164,11 @@ export class UnitGrid {
     const w = this.w;
     const x = tile % w;
     const y = (tile / w) | 0;
-    const { startGridX, endGridX, startGridY, endGridY } = this.getCellsInRange(
-      tile,
-      searchRange,
-    );
+    this.getCellsInRange(tile, searchRange);
+    const startGridX = this.cSX;
+    const endGridX = this.cEX;
+    const startGridY = this.cSY;
+    const endGridY = this.cEY;
     const rangeSquared = searchRange * searchRange;
 
     if (Array.isArray(types)) {
@@ -246,10 +253,11 @@ export class UnitGrid {
     playerId?: PlayerID,
     includeUnderConstruction: boolean = false,
   ): boolean {
-    const { startGridX, endGridX, startGridY, endGridY } = this.getCellsInRange(
-      tile,
-      searchRange,
-    );
+    this.getCellsInRange(tile, searchRange);
+    const startGridX = this.cSX;
+    const endGridX = this.cEX;
+    const startGridY = this.cSY;
+    const endGridY = this.cEY;
     const rangeSquared = searchRange * searchRange;
     for (let cy = startGridY; cy <= endGridY; cy++) {
       for (let cx = startGridX; cx <= endGridX; cx++) {
@@ -282,10 +290,11 @@ export class UnitGrid {
     playerId?: PlayerID,
     includeUnderConstruction: boolean = false,
   ): boolean {
-    const { startGridX, endGridX, startGridY, endGridY } = this.getCellsInRange(
-      tile,
-      searchRange,
-    );
+    this.getCellsInRange(tile, searchRange);
+    const startGridX = this.cSX;
+    const endGridX = this.cEX;
+    const startGridY = this.cSY;
+    const endGridY = this.cEY;
     const rangeSquared = searchRange * searchRange;
     for (let cy = startGridY; cy <= endGridY; cy++) {
       for (let cx = startGridX; cx <= endGridX; cx++) {

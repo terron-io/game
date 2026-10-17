@@ -351,8 +351,8 @@ export const ULTS: Entry[] = [
       type: UnitType.Split,
       name: bi("Раскол", "Split"),
       what: bi(
-        `Точечная «пропаганда» (не ракета). Наводишься на чужую страну — игра рисует «флаг» (прямоугольник 3:2 с буквой Т в центре). Размер флага зависит от ДОЛИ вложенных войск: от ~13 тайлов в высоту при малой доле до ~80 при полной. Тайлы цели внутри флага делятся: ОСНОВА флага (всё, кроме Т) уходит новому боту-сепаратисту «Независимая {ник}» — он навсегда иммунен к схлопыванию, в коротком союзе с тобой на ${TUN.splitAllyAttackerSec} с и с жертвой на ${TUN.splitAllyVictimSec} с. А буква Т — лояльное ядро — ОСТАЁТСЯ ЖЕРТВЕ с таймером ${TUN.splitRescueSec} с: жертва должна за это время пробить коридор от Т к своей основной земле — успела, кусок остался, не успела — окружённую Т поглощает сепаратист. Цена каста: ${gold(TUN.splitBaseGold)} золота плюс вложенные войска (они сгорают и задают размер флага; у сепаратиста население множится на ${TUN.splitTroopMult}, чтобы страна вышла жизнеспособной). Если в основе флага меньше ${TUN.splitMinTiles} тайлов цели, раскол не срабатывает и ничего не списывается.`,
-        `A targeted "propaganda" strike (not a missile). Aim at a foreign country — the game draws a "flag" (a 3:2 rectangle with the letter T in the center). Flag size depends on the SHARE of troops invested: from ~13 tiles tall at a small share up to ~80 at full. The target's tiles inside the flag split up: the BASE of the flag (everything but the T) goes to a new separatist bot "Independent {nick}" — permanently immune to collapse, in a short alliance with you for ${TUN.splitAllyAttackerSec}s and with the victim for ${TUN.splitAllyVictimSec}s. And the letter T — the loyal core — STAYS WITH THE VICTIM on a ${TUN.splitRescueSec}s timer: the victim must carve a corridor from the T to their main land in time — succeed and they keep it, fail and the surrounded T is absorbed by the separatist. Cast cost: ${gold(TUN.splitBaseGold)} gold plus the invested troops (they burn and set the flag size; the separatist's population is multiplied by ${TUN.splitTroopMult} so the new country is viable). If fewer than ${TUN.splitMinTiles} target tiles fall in the flag base, the split doesn't fire and nothing is spent.`,
+        `Точечная «пропаганда» (не ракета). Наводишься на чужую страну — игра рисует «флаг» (прямоугольник 3:2 с буквой Т в центре). Размер флага зависит от ДОЛИ вложенных войск: от ~13 тайлов в высоту при малой доле до ~80 при полной. Тайлы цели внутри флага делятся: ОСНОВА флага (всё, кроме Т) уходит новому боту-сепаратисту «Независимая {ник}» — он навсегда иммунен к схлопыванию, в коротком союзе с тобой на ${TUN.splitAllyAttackerSec} с и с жертвой на ${TUN.splitAllyVictimSec} с. А буква Т — лояльное ядро — ОСТАЁТСЯ ЖЕРТВЕ с таймером ${TUN.splitRescueSec} с: жертва должна за это время пробить коридор от Т к своей основной земле — успела, кусок остался, не успела — окружённую Т поглощает сепаратист. Цена каста: ${gold(TUN.splitBaseGold)} золота плюс вложенные войска — они уходят сепаратисту, а их доля от ВСЕЙ твоей армии (вместе с войсками в атаках, лодках и десанте) задаёт размер флага. Жертва теряет население только отколотой земли, а сепаратист получает его ×${TUN.splitTroopMult} плюс твои вложенные войска. Если в основе флага меньше ${TUN.splitMinTiles} тайлов цели, раскол не срабатывает и ничего не списывается.`,
+        `A targeted "propaganda" strike (not a missile). Aim at a foreign country — the game draws a "flag" (a 3:2 rectangle with the letter T in the center). Flag size depends on the SHARE of troops invested: from ~13 tiles tall at a small share up to ~80 at full. The target's tiles inside the flag split up: the BASE of the flag (everything but the T) goes to a new separatist bot "Independent {nick}" — permanently immune to collapse, in a short alliance with you for ${TUN.splitAllyAttackerSec}s and with the victim for ${TUN.splitAllyVictimSec}s. And the letter T — the loyal core — STAYS WITH THE VICTIM on a ${TUN.splitRescueSec}s timer: the victim must carve a corridor from the T to their main land in time — succeed and they keep it, fail and the surrounded T is absorbed by the separatist. Cast cost: ${gold(TUN.splitBaseGold)} gold plus the invested troops — they go to the separatist, and their share of your WHOLE army (including troops in attacks, boats and airborne) sets the flag size. The victim loses only the population of the seceded land; the separatist gets it ×${TUN.splitTroopMult} plus your invested troops. If fewer than ${TUN.splitMinTiles} target tiles fall in the flag base, the split doesn't fire and nothing is spent.`,
       ),
     },
   },
@@ -361,8 +361,8 @@ export const ULTS: Entry[] = [
     type: UnitType.Revanchism,
     name: bi("Реваншизм", "Revanchism"),
     kind: bi(
-      "Здание-монумент · пассив · до 3 уровней",
-      "Monument building · passive · up to 3 levels",
+      "Здание-монумент · пассив + каст · до 3 уровней",
+      "Monument building · passive + cast · up to 3 levels",
     ),
     cost: bi(
       `${gold(TUN.ultCost)} золота · постройка ${TUN.ultBuildSec} с`,
@@ -372,6 +372,15 @@ export const ULTS: Entry[] = [
       `Пока стоит монумент, захват ТВОЕЙ земли ЗАМЕДЛЯЕТСЯ тем сильнее, чем больше срезано от твоего исторического максимума (пика): при полной потере — в ${TUN.revanchismSlowLvl1} раза на 1-м уровне монумента и до ${TUN.revanchismSlowMax} на ${TUN.revanchismMaxLevel}-м. На пике (ничего не потерял) — ноль, так что в начале вторжения ульта молчит. Затраты нападающего она НЕ повышает — только тормозит; попутно медленнее тают и твои войска (они списываются за каждый отданный тайл). С бункерами замедление ПЕРЕМНОЖАЕТСЯ. Танковый завод его НЕ игнорирует — он снимает только защиту бункеров. УРОВНИ: монумент рождается ${TUN.revanchismMaxLevel > 1 ? "прокачанным" : "первого уровня"}, если предыдущий ты уже терял, +${TUN.revanchismPerLevelPct} % за уровень. Захватили статую — следующая сразу ${1 + TUN.revanchismLvlCaptured}-го уровня, снесли — ${1 + TUN.revanchismLvlDestroyed}-го, снёс сам — нужно ${TUN.revanchismSelfToMax} раза до потолка. ⚠️ ЗАХВАЧЕННАЯ ЧУЖАЯ статуя всегда 1-го уровня: уровень лежит в монументе, а не в тебе. ВТОРАЯ ПОЛОВИНА УЛЬТЫ — МЕСТЬ: все, кто напал на тебя ПЕРВЫМ, попадают в список обидчиков, и твои атаки по ним идут на +${TUN.revanchismRevengePct} % эффективнее. Кого первым тронул ты — в список не попадает. Список ведётся ВСЕГДА, даже пока статуи нет: достроил её посреди чужого наступления — месть заработает сразу по всем, кто успел напасть.`,
       `While the monument stands, conquering YOUR land SLOWS DOWN — the more they've cut from your historic maximum (peak), the slower: at total loss it is ${TUN.revanchismSlowLvl1}× slower at monument level 1 and up to ${TUN.revanchismSlowMax}× at level ${TUN.revanchismMaxLevel}. At the peak (nothing lost) — zero, so the ultimate stays quiet when an invasion begins. It does NOT raise the attacker's troop cost — it only slows them; as a side effect your own troops drain slower too (they are spent per tile given up). It MULTIPLIES with bunkers. A Tank Factory does NOT ignore it — that only strips bunker defense. LEVELS: a monument is born upgraded if you have already lost previous ones, +${TUN.revanchismPerLevelPct}% per level. Statue captured — the next one is level ${1 + TUN.revanchismLvlCaptured}; demolished — level ${1 + TUN.revanchismLvlDestroyed}; torn down by your own hand — ${TUN.revanchismSelfToMax} times to reach the cap. ⚠️ A CAPTURED enemy statue is always level 1: the level lives in the monument, not in you. THE OTHER HALF OF THE ULTIMATE — REVENGE: everyone who attacked you FIRST goes on a grudge list, and your attacks against them are ${TUN.revanchismRevengePct}% more effective. Anyone you struck first does not count. The list is kept AT ALL TIMES, even before the statue exists: finish it in the middle of an invasion and the revenge applies immediately to everyone who already attacked you.`,
     ),
+    // terron 07.10: каст v2 — «Учебники истории». v1 «Перевербовка» в архиве.
+    skill: {
+      type: UnitType.HistoryTextbooks,
+      name: bi("Учебники истории", "History Textbooks"),
+      what: bi(
+        `${gold(TUN.textbooksCost)}, наводится на страну другого игрока. Переиздаёшь учебники — и она задним числом становится твоим давним врагом до конца матча: пока стоит монумент, твои атаки по ней на ${TUN.textbooksBonusPct} % эффективнее. Настоящая месть (+${TUN.revanchismRevengePct} %) сильнее и с этим бонусом не складывается — тех, кто уже напал первым, объявлять незачем. Цель видит, что её записали во враги.`,
+        `${gold(TUN.textbooksCost)}, aimed at another player's country. You reprint the textbooks — and it retroactively becomes your age-old enemy for the rest of the match: while the monument stands, your attacks on it are ${TUN.textbooksBonusPct}% more effective. Real revenge (+${TUN.revanchismRevengePct}%) is stronger and does not stack with it — there is no point declaring those who already attacked first. The target sees that it has been branded an enemy.`,
+      ),
+    },
   },
   {
     slug: "our_sky",
@@ -408,8 +417,8 @@ export const ULTS: Entry[] = [
       `${gold(TUN.ultCost)} gold · ${TUN.ultBuildSec}s build · unlock: achievement or 500 💎`,
     ),
     what: bi(
-      `Пока штаб стоит, все остальные игроки видят вместо твоих параметров «???»: войска и золото в панели игрока и лидерборде, численность твоих атак, подпись войск под ником на карте. Территория, ник и флаг видны — страна закрытая, а не невидимая. Твоя команда (в командном режиме) видит всё. Скрытие — чисто видовое, как невидимость подлодок: симуляция честная, просто чужой интерфейс молчит. Снесли или захватили штаб — страна открывается. Это первая ЗАКРЫТАЯ ульта: в чузере она под замком, пока не открыта на аккаунте — ачивкой «Железный занавес» (победа в алмазном матче с запуском ракеты «Небо наше») или покупкой за 500 кровавых алмазов в досье.`,
-      `While the HQ stands, every other player sees "???" instead of your numbers: troops and gold in the player panel and leaderboard, the size of your attacks, the troop label under your name on the map. Territory, name and flag stay visible — the country is closed, not invisible. Your team (in team mode) keeps full sight. The hiding is purely visual, like submarine stealth: the simulation is honest, only the enemy's interface goes silent. Raze or capture the HQ and the country opens up. This is the first LOCKED ultimate: it sits behind a padlock in the chooser until unlocked on your account — via the "Iron curtain" achievement (win a diamond match after launching the "The Sky Is Ours" rocket) or for 500 blood diamonds in your dossier.`,
+      `Пока штаб стоит, все остальные игроки видят вместо твоих параметров «???»: войска и золото в панели игрока и лидерборде, численность твоих атак, подпись войск под ником на карте. Твои постройки и техника им тоже не видны; летящие ракеты видны всем — удар можно отразить. Территория, ник и флаг видны — страна закрытая, а не невидимая. Твоя команда и союзники видят всё. Скрытие — чисто видовое, как невидимость подлодок: симуляция честная, просто чужой интерфейс молчит. Снесли или захватили штаб — страна открывается. Это первая ЗАКРЫТАЯ ульта: в чузере она под замком, пока не открыта на аккаунте — ачивкой «Железный занавес» (победа в алмазном матче с запуском ракеты «Небо наше») или покупкой за 500 кровавых алмазов в досье.`,
+      `While the HQ stands, every other player sees "???" instead of your numbers: troops and gold in the player panel and leaderboard, the size of your attacks, the troop label under your name on the map. Your buildings and units are hidden from them too; missiles in flight stay visible to everyone so a strike can still be answered. Territory, name and flag stay visible — the country is closed, not invisible. Your team and your allies keep full sight. The hiding is purely visual, like submarine stealth: the simulation is honest, only the enemy's interface goes silent. Raze or capture the HQ and the country opens up. This is the first LOCKED ultimate: it sits behind a padlock in the chooser until unlocked on your account — via the "Iron curtain" achievement (win a diamond match after launching the "The Sky Is Ours" rocket) or for 500 blood diamonds in your dossier.`,
     ),
     ref: bi(
       "Прототип — любая «закрытая» держава XX века: официальная статистика засекречена, численность армии — государственная тайна, а миру достаётся только фасад. Противник вынужден гадать, что за ним.",
@@ -502,6 +511,82 @@ export const ULTS: Entry[] = [
     ref: bi(
       "Режимы, ставившие идеологию выше экономики: рекордная рождаемость и мобилизация при пустой казне и армии, которую гнали в лоб.",
       "Regimes that put ideology above the economy: record birth rates and mobilisation with an empty treasury and an army sent in head-on.",
+    ),
+  },
+
+  {
+    slug: "espionage",
+    type: UnitType.Espionage,
+    name: bi("Промышленный шпионаж", "Industrial Espionage"),
+    kind: bi("Штаб · пассив + каст", "HQ · passive + cast"),
+    cost: bi(
+      `${gold(TUN.ultCost)} золота · постройка ${TUN.ultBuildSec} с`,
+      `${gold(TUN.ultCost)} gold · ${TUN.ultBuildSec}s build`,
+    ),
+    what: bi(
+      `ПАССИВ: пока штаб стоит, захваченные чужие ульт-здания не самоуничтожаются через ${TUN.capturedUltSec} с — их пассивки работают, пока здания твои. Снесли штаб — отсчёт снова в силе. КАСТ «Шпион» (${gold(TUN.spyCost)}): укажи страну другого игрока — крадёшь активку его выбранной ульты на ОДНО применение (бесплатно, если каст не дороже «Шпиона», иначе платишь разницу), она встаёт в слот вместо «Шпиона». Применил — слот снова «Шпион», можно красть опять. У Терраформинга крадутся все три ракеты, но любая тратит заряд. Пока заряд не потрачен, второй раз не украсть; без штаба заряд ждёт. Цель видит, что у неё украли. Выстрел Доры, состав смерти, блокаду и перенос Шагающего города украсть нельзя — им нужны чужие юниты.`,
+      `PASSIVE: while the HQ stands, captured enemy ultimate buildings don't self-destruct after ${TUN.capturedUltSec}s — their passives work as long as the buildings are yours. Lose the HQ and the countdown is back. CAST "Spy" (${gold(TUN.spyCost)}): aim at another player's country — you steal the active ability of their chosen ultimate for ONE use (free if the cast costs no more than the Spy, otherwise you pay the difference), and it takes the ultimate slot instead of "Spy". Use it and the slot is "Spy" again, ready for the next theft. From Terraforming you get all three rockets, but any of them spends the charge. While the charge is unspent you can't steal again; without the HQ it waits. The target sees what was stolen. Rail gun shots, doom trains, blockades and the Walking City transfer can't be stolen — they need the owner's own units.`,
+    ),
+    ref: bi(
+      "Идея игрока tomsrn из бета-чата. Прототип — промышленный шпионаж XX века: чертежи «Конкорда», ставшие Ту-144, и вся история «догоняющей» техники.",
+      "Idea by tomsrn from the beta chat. The prototype is 20th-century industrial espionage: the Concorde blueprints behind the Tu-144 and the whole history of catch-up technology.",
+    ),
+  },
+
+  {
+    slug: "lend_lease",
+    type: UnitType.LendLease,
+    name: bi("Ленд-лиз", "Lend-Lease"),
+    kind: bi("Штаб · пассив + случайная активка", "HQ · passive + random cast"),
+    cost: bi(
+      `${gold(TUN.ultCost)} золота · постройка ${TUN.ultBuildSec} с`,
+      `${gold(TUN.ultCost)} gold · ${TUN.ultBuildSec}s build`,
+    ),
+    what: bi(
+      `Союзники присылают оружие, которое у них есть, — выбирать не приходится. АКТИВКА: в слоте ульты лежит случайная активка одной из ульт игры. Применил — приходит следующая поставка. ПАССИВ: пока штаб стоит, всё на ${TUN.lendLeaseDiscountPct} % дешевле — здания, апгрейды, юниты и активки. Здания и апгрейды — в рассрочку: 1/${TUN.lendLeaseInstallments} цены сразу, остальное равными частями раз в ${TUN.lendLeaseInstallmentSec} с. Платёж списывается всегда, даже если денег нет, — баланс уходит в минус, и пока он в минусе, купить ничего нельзя. Снесли здание — долг остаётся. ИЗГОЙ: предал союзника — кредиторы отворачиваются на ${TUN.outcastMin} минуты. Ульта заблокирована, недоплаченные здания стоят как недострой, доход от торговли с другими странами (корабли, самолёты, транзит, поезда) падает на ${TUN.outcastCutPct * 3} %, ${TUN.outcastCutPct * 2} % и ${TUN.outcastCutPct} % по минутам. Выстрел Доры, состав смерти, блокада и перенос Шагающего города в поставки не попадают — им нужны свои юниты.`,
+      `Allies send whatever weapons they can spare — you don't get to choose. CAST: the ultimate slot holds a random active ability of one of the game's ultimates. Use it and the next shipment arrives. PASSIVE: while the HQ stands, everything is ${TUN.lendLeaseDiscountPct}% cheaper — buildings, upgrades, units and casts. Buildings and upgrades are bought on credit: 1/${TUN.lendLeaseInstallments} of the price up front, the rest in equal parts every ${TUN.lendLeaseInstallmentSec}s. A payment is always taken, even with no money — your balance goes negative, and while it is negative you can't buy anything. Lose the building and the debt stays. OUTCAST: betray an ally and the creditors turn away for ${TUN.outcastMin} minutes. The ultimate is blocked, unpaid buildings stand idle like construction sites, and your income from trade with other countries (ships, planes, transit, trains) drops by ${TUN.outcastCutPct * 3}%, ${TUN.outcastCutPct * 2}% and ${TUN.outcastCutPct}% minute by minute. Rail gun shots, doom trains, blockades and the Walking City transfer never come in a shipment — they need the owner's own units.`,
+    ),
+    ref: bi(
+      "Ленд-лиз 1941–1945: США поставляли союзникам технику, топливо и продовольствие в долг. Референс механики — Рубик из Dota 2, который играет чужими заклинаниями.",
+      "Lend-Lease, 1941–1945: the US supplied its allies with equipment, fuel and food on credit. The mechanic is a nod to Rubick from Dota 2, who plays with other heroes' spells.",
+    ),
+  },
+
+  {
+    slug: "drone_swarm",
+    type: UnitType.DroneSwarm,
+    name: bi("Рой", "Drone Swarm"),
+    kind: bi("Штаб · пассив + каст", "HQ · passive + cast"),
+    cost: bi(
+      `${gold(TUN.ultCost)} золота · постройка ${TUN.ultBuildSec} с`,
+      `${gold(TUN.ultCost)} gold · ${TUN.ultBuildSec}s build`,
+    ),
+    what: bi(
+      `ПАССИВ: пока штаб стоит, дронов пускает аэропорт ЛЮБОГО уровня (без Роя — только с ${TUN.airportDroneLevel}-го). КАСТ «Налёт роя» (${gold(TUN.swarmDroneCost)} за дрона): слайдер атаки задаёт число дронов — от 1 до ${TUN.swarmMaxDrones}, войска не тратятся. Деньги списываются сразу за всех. Дронов собирают до ${TUN.swarmMaxAirports} ближайших твоих аэропортов, по ${TUN.swarmBuildSec} с на каждого, и вылетают так, чтобы весь рой пришёл одновременно. Каждый дрон взрывается в своей точке внутри круга: чем больше дронов, тем шире круг (от ${TUN.swarmRadiusMin} до ${TUN.swarmRadiusMax} тайлов). Снесли или захватили аэропорт до вылета — его дроны пропали вместе с деньгами. Нужен хотя бы один достроенный аэропорт.`,
+      `PASSIVE: while the HQ stands, airports of ANY level launch drones (without the Swarm — only from level ${TUN.airportDroneLevel}). CAST "Swarm strike" (${gold(TUN.swarmDroneCost)} per drone): the attack slider sets the number of drones — from 1 to ${TUN.swarmMaxDrones}, no troops are spent. The gold for the whole swarm is taken at once. Up to ${TUN.swarmMaxAirports} of your nearest airports build the drones, ${TUN.swarmBuildSec}s each, and launch them so the whole swarm arrives at the same moment. Each drone blows up at its own point inside the circle: more drones, wider circle (${TUN.swarmRadiusMin} to ${TUN.swarmRadiusMax} tiles). Lose an airport before launch and its drones are gone along with the gold. You need at least one finished airport.`,
+    ),
+    ref: bi(
+      "Идея из бета-чата. Прототип — роевые атаки беспилотников 2020-х: десятки дешёвых аппаратов с разных площадок, приходящие к цели одновременно, чтобы перегрузить ПВО.",
+      "An idea from the beta chat. The prototype is the drone swarm attacks of the 2020s: dozens of cheap craft from different sites arriving at once to overwhelm air defence.",
+    ),
+  },
+
+  {
+    slug: "jet_drones",
+    type: UnitType.JetDrones,
+    name: bi("Реактивные дроны", "Jet Drones"),
+    kind: bi("Штаб · пассив + каст", "HQ · passive + cast"),
+    cost: bi(
+      `${gold(TUN.ultCost)} золота · постройка ${TUN.ultBuildSec} с`,
+      `${gold(TUN.ultCost)} gold · ${TUN.ultBuildSec}s build`,
+    ),
+    what: bi(
+      `ПАССИВ: пока штаб стоит, обычные дроны и дроны роя летят на ${TUN.jetSpeedBonusPct} % быстрее, а ВСЕ твои дроны — обычные, рой и реактивные — уворачиваются от ракеты ПВО с шансом ${TUN.droneDodgePct} %: ракета взрывается впустую, заряд ПВО потрачен, дрон летит дальше. Дроны стоят не дороже ${gold(TUN.jetDronesPriceCap)}. КАСТ «Реактивный дрон» (${gold(TUN.jetDroneCost)}): вылетает из ближайшего готового аэропорта и летит по прямой со скоростью ракеты. Взрыв в ${TUN.jetDroneBlastMult} раза больше обычного дрона — и в цели, и в точке перехвата.`,
+      `PASSIVE: while the HQ stands, regular and swarm drones fly ${TUN.jetSpeedBonusPct}% faster, and ALL your drones — regular, swarm and jet — dodge an air-defence missile with a ${TUN.droneDodgePct}% chance: the missile blows up for nothing, the SAM's shot is spent, and the drone flies on. Drones cost no more than ${gold(TUN.jetDronesPriceCap)}. CAST "Jet drone" (${gold(TUN.jetDroneCost)}): takes off from the nearest ready airport and flies in a straight line at missile speed. Its blast is ${TUN.jetDroneBlastMult}× a regular drone's — both at the target and where it is intercepted.`,
+    ),
+    ref: bi(
+      "Идея игрока L16htS0u1 из бета-чата: «реактивные дроны тяжелее сбивать». Прототип — реактивные барражирующие боеприпасы 2020-х: быстрее винтовых, а значит, у ПВО меньше времени на перехват.",
+      "Idea by L16htS0u1 from the beta chat: \"jet drones are harder to shoot down\". The prototype is the jet-powered loitering munitions of the 2020s: faster than propeller ones, which leaves air defence less time to intercept.",
     ),
   },
 
@@ -762,8 +847,8 @@ export const BUILDINGS: Entry[] = [
       `${priceLadder(UnitType.Airport)} gold · ${buildSec(UnitType.Airport)}s build`,
     ),
     what: bi(
-      `Отправляет самолёты-транзиты к своим и чужим аэропортам. Доход рейса равен доходу торгового корабля на той же дистанции, но самолёт летит вдвое быстрее корабля (${CFG.airplaneSpeed} тайла за тик) и не зависит от воды. Радиус охвата — ${CFG.airportRange} тайлов. Борта уходят не часто: примерно один шанс из ${DERIVED.airportDispatchOneIn} за секундную проверку плюс случайная задержка вылета ${DERIVED.airportDelayMinSec}–${DERIVED.airportDelayMaxSec} с, около половины рейсов — на свои же аэропорты. Пролетая над территорией чужого живого игрока, самолёт платит ему ${TUN.airplaneTaxPct} % груза за каждый тик — так что длинный рейс через полматерика довозит меньше, чем ушло. Аэропорт цепляется к ж/д-кластеру фабрики наравне с городом и вдобавок запускает дроны-камикадзе: кулдаун ${CFG.droneCooldown} с на аэропорт.`,
-      `Dispatches transit planes to your own and foreign airports. A flight earns the same as a trade ship over the same distance, but a plane flies twice as fast as a ship (${CFG.airplaneSpeed} tiles per tick) and ignores water. Coverage radius is ${CFG.airportRange} tiles. Flights are not frequent: roughly a 1-in-${DERIVED.airportDispatchOneIn} chance per one-second check plus a random ${DERIVED.airportDelayMinSec}–${DERIVED.airportDelayMaxSec}s departure delay, and about half the flights go to your own airports. Flying over another living player's territory, a plane pays them ${TUN.airplaneTaxPct}% of its cargo per tick — so a long haul across half a continent delivers less than it left with. An airport joins a factory's rail cluster like a city does, and it also launches suicide drones: ${CFG.droneCooldown}s cooldown per airport.`,
+      `Отправляет самолёты-транзиты к своим и чужим аэропортам. Доход рейса равен доходу торгового корабля на той же дистанции, но самолёт летит вдвое быстрее корабля (${CFG.airplaneSpeed} тайла за тик) и не зависит от воды. Радиус охвата — ${CFG.airportRange} тайлов. Борта уходят не часто: примерно один шанс из ${DERIVED.airportDispatchOneIn} за секундную проверку плюс случайная задержка вылета ${DERIVED.airportDelayMinSec}–${DERIVED.airportDelayMaxSec} с, около половины рейсов — на свои же аэропорты. Пролетая над территорией чужого живого игрока, самолёт платит ему ${TUN.airplaneTaxPct} % груза за каждый тик — так что длинный рейс через полматерика довозит меньше, чем ушло. Аэропорт цепляется к ж/д-кластеру фабрики наравне с городом. УРОВНИ: с ${TUN.airportLandingLevel}-го аэропорт отправляет десант, с ${TUN.airportDroneLevel}-го — дронов-камикадзе (дрон у аэропорта один, перезарядка ${CFG.droneCooldown} с, каждый уровень сверх ${TUN.airportDroneLevel}-го — на ${TUN.airportDroneCooldownStepSec} с быстрее, но не быстрее ${TUN.airportDroneCooldownMinSec} с). Уровень не прибавляет бортов: самолёт с аэропорта N-го уровня везёт груз ×N, поэтому прокачать аэропорт выгодно так же, как построить новый, а в небе тише.`,
+      `Dispatches transit planes to your own and foreign airports. A flight earns the same as a trade ship over the same distance, but a plane flies twice as fast as a ship (${CFG.airplaneSpeed} tiles per tick) and ignores water. Coverage radius is ${CFG.airportRange} tiles. Flights are not frequent: roughly a 1-in-${DERIVED.airportDispatchOneIn} chance per one-second check plus a random ${DERIVED.airportDelayMinSec}–${DERIVED.airportDelayMaxSec}s departure delay, and about half the flights go to your own airports. Flying over another living player's territory, a plane pays them ${TUN.airplaneTaxPct}% of its cargo per tick — so a long haul across half a continent delivers less than it left with. An airport joins a factory's rail cluster like a city does. LEVELS: from level ${TUN.airportLandingLevel} it sends airborne drops, from level ${TUN.airportDroneLevel} — suicide drones (one drone per airport, ${CFG.droneCooldown}s reload, each level above ${TUN.airportDroneLevel} makes it ${TUN.airportDroneCooldownStepSec}s faster, but never below ${TUN.airportDroneCooldownMinSec}s). A level adds no extra planes: a plane from a level-N airport carries N× cargo, so upgrading pays the same as building a new one while the sky stays quieter.`,
     ),
   },
   {
@@ -1189,8 +1274,8 @@ export const COMBAT_BLOCKS: Block[] = [
       icon: UnitType.SuicideDrone,
       k: bi("Дрон-камикадзе", "Suicide drone"),
       v: bi(
-        `${costOf(UnitType.SuicideDrone)} золота, радиус ${CFG.drone.inner}/${CFG.drone.outer} тайлов, кулдаун аэропорта ${CFG.droneCooldown} с. Дешёвый точечный снос — например, вражеского ПВО или ульт-штаба.`,
-        `${costOf(UnitType.SuicideDrone)} gold, ${CFG.drone.inner}/${CFG.drone.outer}-tile radius, ${CFG.droneCooldown}s airport cooldown. A cheap surgical demolition — an enemy SAM or ultimate HQ, say.`,
+        `${costOf(UnitType.SuicideDrone)} золота, радиус ${CFG.drone.inner}/${CFG.drone.outer} тайлов, нужен аэропорт ${TUN.airportDroneLevel}-го уровня, перезарядка ${CFG.droneCooldown} с. Дешёвый точечный снос — например, вражеского ПВО или ульт-штаба.`,
+        `${costOf(UnitType.SuicideDrone)} gold, ${CFG.drone.inner}/${CFG.drone.outer}-tile radius, needs a level-${TUN.airportDroneLevel} airport, ${CFG.droneCooldown}s reload. A cheap surgical demolition — an enemy SAM or ultimate HQ, say.`,
       ),
     },
     {
@@ -1249,8 +1334,8 @@ export const COMBAT_BLOCKS: Block[] = [
       icon: UnitType.AirborneAssault,
       k: bi("Воздушный десант", "Airborne assault"),
       v: bi(
-        `Цена растёт с каждой высадкой: ${costOf(UnitType.AirborneAssault)} за первую, ${costOf(UnitType.AirborneAssault, 1)} за вторую и так далее. В тыл доходит ${TUN.airborneLandingPct} % отправленных, точка высадки ${TUN.beachheadSec} с иммунна к схлопыванию окружением. Авиаштаб делает десант бесплатным, полным по составу и вдвое более живучим.`,
-        `The price grows with each drop: ${costOf(UnitType.AirborneAssault)} for the first, ${costOf(UnitType.AirborneAssault, 1)} for the second and so on. ${TUN.airborneLandingPct}% of what you send arrives behind enemy lines, and the landing spot is immune to encirclement collapse for ${TUN.beachheadSec}s. Air Command makes the drop free, full-strength and twice as durable.`,
+        `Нужен аэропорт ${TUN.airportLandingLevel}-го уровня. Цена растёт с каждой высадкой: ${costOf(UnitType.AirborneAssault)} за первую, ${costOf(UnitType.AirborneAssault, 1)} за вторую и так далее. В тыл доходит ${TUN.airborneLandingPct} % отправленных, точка высадки ${TUN.beachheadSec} с иммунна к схлопыванию окружением. Авиаштаб делает десант бесплатным, полным по составу и вдвое более живучим.`,
+        `Needs a level-${TUN.airportLandingLevel} airport. The price grows with each drop: ${costOf(UnitType.AirborneAssault)} for the first, ${costOf(UnitType.AirborneAssault, 1)} for the second and so on. ${TUN.airborneLandingPct}% of what you send arrives behind enemy lines, and the landing spot is immune to encirclement collapse for ${TUN.beachheadSec}s. Air Command makes the drop free, full-strength and twice as durable.`,
       ),
     },
     {

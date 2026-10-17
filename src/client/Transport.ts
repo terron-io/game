@@ -13,6 +13,7 @@ import { TileRef } from "../core/game/GameMap";
 import { PlayerView } from "../core/game/GameView";
 import {
   AllPlayersStats,
+  ClientAimLayoutMessage,
   ClientDeathMessage,
   ClientHashMessage,
   ClientInputModeMessage,
@@ -71,6 +72,11 @@ export class PauseGameIntentEvent implements GameEvent {
   constructor(public readonly paused: boolean) {}
 }
 
+/** terron 15.10 вечер: схема управления игрока — серверу (тест-кейс «100 команд»). */
+export class SendAimLayoutEvent implements GameEvent {
+  constructor(public readonly layout: string) {}
+}
+
 export class SendAllianceRequestIntentEvent implements GameEvent {
   constructor(
     public readonly requestor: PlayerView,
@@ -101,6 +107,11 @@ export class SendAllianceExtensionIntentEvent implements GameEvent {
 }
 
 export class SendSpawnIntentEvent implements GameEvent {
+  constructor(public readonly tile: TileRef) {}
+}
+
+// terron 14.10: поздний вход — взять под контроль племя (или спавн, пока можно).
+export class SendLateJoinIntentEvent implements GameEvent {
   constructor(public readonly tile: TileRef) {}
 }
 
@@ -263,6 +274,10 @@ export class SendStartGameEvent implements GameEvent {}
 
 // terron: запуск/отмена отсчёта старта приватного лобби (см. lobby-chat).
 export class SendRequestStartEvent implements GameEvent {}
+// terron 04.10: первый зашедший убирает честного бота из событийного лобби.
+export class SendKickFairBotIntentEvent implements GameEvent {
+  constructor(public readonly bot: string) {}
+}
 export class SendCancelStartEvent implements GameEvent {}
 
 export class Transport {
@@ -367,6 +382,7 @@ export class Transport {
       lobbyConfig.gameRecord !== undefined ||
       lobbyConfig.gameStartInfo?.config.gameType === GameType.Singleplayer;
 
+    this.sub(SendAimLayoutEvent, (e) => this.sendAimLayout(e.layout));
     this.sub(SendAllianceRequestIntentEvent, (e) =>
       this.onSendAllianceRequest(e),
     );
@@ -380,6 +396,9 @@ export class Transport {
       this.onBreakAllianceRequestUIEvent(e),
     );
     this.sub(SendSpawnIntentEvent, (e) => this.onSendSpawnIntentEvent(e));
+    this.sub(SendLateJoinIntentEvent, (e) =>
+      this.sendIntent({ type: "late_join", tile: e.tile }),
+    );
     this.sub(SendAttackIntentEvent, (e) => this.onSendAttackIntent(e));
     this.sub(SendUpgradeStructureIntentEvent, (e) =>
       this.onSendUpgradeStructureIntent(e),
@@ -440,6 +459,9 @@ export class Transport {
     this.sub(SendCancelStartEvent, () =>
       this.sendIntent({ type: "cancel_start" }),
     );
+    this.sub(SendKickFairBotIntentEvent, (e) =>
+      this.sendIntent({ type: "kick_fair_bot", bot: e.bot }),
+    );
   }
 
   // terron 16.09: СВЁРНУТАЯ ВКЛАДКА ВЫЛЕТАЛА ИЗ ЛОББИ МОЛЧА (жалоба беты:
@@ -462,7 +484,8 @@ export class Transport {
   private onVisibilityPing: (() => void) | null = null;
 
   private sendPingIfDue(): void {
-    if (this.socket === null || this.socket.readyState !== WebSocket.OPEN) return;
+    if (this.socket === null || this.socket.readyState !== WebSocket.OPEN)
+      return;
     const now = Date.now();
     if (now - this.lastPingSentAt < Transport.PING_EVERY_MS) return;
     this.lastPingSentAt = now;
@@ -1066,6 +1089,18 @@ export class Transport {
   // СМЕНУ классификации, поэтому за матч это 1-3 сообщения. Если сокет не
   // готов — молча пропускаем: сигнал справочный, реконнект-буфер им забивать
   // незачем, следующая смена (или следующий матч) донесёт.
+  /** Схема управления (прицельная /ui) — серверу; тот считает команды. */
+  public sendAimLayout(layout: string) {
+    const msg = { type: "aim_layout", layout } satisfies ClientAimLayoutMessage;
+    if (!this.isLocal && this.flushBufferOnAck) {
+      this.buffer.push(JSON.stringify(msg, replacer));
+      return;
+    }
+    if (this.isLocal || this.socket?.readyState === WebSocket.OPEN) {
+      this.sendMsg(msg);
+    }
+  }
+
   public sendInputMode(mode: InputMode) {
     const msg = { type: "input_mode", mode } satisfies ClientInputModeMessage;
     // terron 04.09: пока (re)join не подтверждён сервером, сообщение ждёт в

@@ -48,7 +48,9 @@ const STRUCTURE_ORDER = [
 
 /** Max characters per level label (handles up to "99"). */
 const MAX_LEVEL_CHARS = 4;
-const FLOATS_PER_INSTANCE = 5; // worldX, worldY, cursorX, charCode, atlasIdx
+// terron 15.10 вечер: + shapeScale — размер иконки этого типа (цифра обязана
+// стоять над ЕЁ краем, иначе крупная иконка — аэропорт — закрывает цифру).
+const FLOATS_PER_INSTANCE = 6; // worldX, worldY, cursorX, charCode, atlasIdx, shapeScale
 const BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * 4;
 
 // ---------------------------------------------------------------------------
@@ -64,6 +66,7 @@ export class StructureLevelPass {
   private uZoom: WebGLUniformLocation;
   private uIconSize: WebGLUniformLocation;
   private uDotsThreshold: WebGLUniformLocation;
+  private uIconGrowZoom: WebGLUniformLocation;
   private uScaleFactor: WebGLUniformLocation;
   private uDistRange: WebGLUniformLocation;
   private uOutlineWidth: WebGLUniformLocation;
@@ -152,6 +155,7 @@ export class StructureLevelPass {
       "uDotsThreshold",
     )!;
     this.uScaleFactor = gl.getUniformLocation(this.program, "uScaleFactor")!;
+    this.uIconGrowZoom = gl.getUniformLocation(this.program, "uIconGrowZoom")!;
     this.uDistRange = gl.getUniformLocation(this.program, "uDistRange")!;
     this.uOutlineWidth = gl.getUniformLocation(this.program, "uOutlineWidth")!;
     this.uLevelScale = gl.getUniformLocation(this.program, "uLevelScale")!;
@@ -204,6 +208,11 @@ export class StructureLevelPass {
     gl.enableVertexAttribArray(2);
     gl.vertexAttribPointer(2, 1, gl.FLOAT, false, BYTES_PER_INSTANCE, 16);
     gl.vertexAttribDivisor(2, 1);
+
+    // Attribute 3: per-instance float (shapeScale)
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, BYTES_PER_INSTANCE, 20);
+    gl.vertexAttribDivisor(3, 1);
 
     gl.bindVertexArray(null);
   }
@@ -271,6 +280,13 @@ export class StructureLevelPass {
       const y = (unit.pos - x) / this.mapW;
       const len = Math.min(levelStr.length, MAX_LEVEL_CHARS);
       const atlasIdx = this.typeToAtlasCol.get(unit.unitType) ?? 0;
+      const shapeScale =
+        (
+          this.settings.structure.shapes as Record<
+            string,
+            { scale?: number } | undefined
+          >
+        )[unit.unitType]?.scale ?? 1.0;
 
       for (let i = 0; i < len; i++) {
         this.instanceBuf.ensureCapacity(count + 1);
@@ -282,6 +298,7 @@ export class StructureLevelPass {
         data[off + 2] = this.cursors[i];
         data[off + 3] = this.charCodes[i];
         data[off + 4] = atlasIdx;
+        data[off + 5] = shapeScale;
         count++;
       }
     }
@@ -313,6 +330,7 @@ export class StructureLevelPass {
     gl.uniform1f(this.uZoom, zoom);
     gl.uniform1f(this.uIconSize, ss.iconSize);
     gl.uniform1f(this.uDotsThreshold, ss.dotsZoomThreshold);
+    gl.uniform1f(this.uIconGrowZoom, ss.iconGrowZoom);
     gl.uniform1f(this.uScaleFactor, ss.iconScaleFactorZoomedOut);
     gl.uniform1f(this.uDistRange, this.distanceRange);
     gl.uniform1f(this.uOutlineWidth, sl.outlineWidth);

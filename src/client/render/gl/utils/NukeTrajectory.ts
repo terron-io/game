@@ -5,6 +5,7 @@
  * Pure functions, no game dependencies.
  */
 
+import { samRangeForLevel } from "../../../../core/configuration/TerronTuning";
 import type { NukeTrajectoryData } from "../../types";
 
 // Upstream constants
@@ -13,13 +14,10 @@ const TARGETABLE_RANGE = 150;
 const TARGETABLE_RANGE_SQ = TARGETABLE_RANGE * TARGETABLE_RANGE;
 const THRESHOLD_SAMPLES = 64;
 
-// SAM range formula: 150 - 480 / (level + 5)
-const MAX_SAM_RANGE = 150;
-const SAM_RANGE_DIVISOR = 480;
-const SAM_RANGE_OFFSET = 5;
-
+// terron 12.10: формула радиуса ПВО — ОДНА на сим и клиент (TerronTuning).
+// Раньше здесь лежала копия апстримовой, и сдвиг на тир разъехался бы с кругами.
 export function samRange(level: number): number {
-  return MAX_SAM_RANGE - SAM_RANGE_DIVISOR / (level + SAM_RANGE_OFFSET);
+  return samRangeForLevel(level);
 }
 
 export interface SAMInfo {

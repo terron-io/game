@@ -9,7 +9,12 @@ import { GameView, PlayerView } from "../../../core/game/GameView";
 import { uiIcon } from "../../components/ui/UiIcon";
 import { Controller } from "../../Controller";
 import { GoToPlayerEvent } from "../../TransformHandler";
-import { formatPercentage, L, renderNumber } from "../../Utils";
+import {
+  formatPercentage,
+  L,
+  renderNumber,
+  renderSignedNumber,
+} from "../../Utils";
 
 // terron: Закрытая страна — плейсхолдер скрытого параметра.
 const HIDDEN_STAT = "???";
@@ -162,7 +167,7 @@ export class Leaderboard extends LitElement implements Controller {
         // terron: Закрытая страна — цифры скрыты от чужих («???»).
         gold: this.game!.statsHiddenFor(player)
           ? HIDDEN_STAT
-          : renderNumber(player.gold()),
+          : renderSignedNumber(player.gold()),
         maxTroops: this.game!.statsHiddenFor(player)
           ? HIDDEN_STAT
           : renderTroops(maxTroops),

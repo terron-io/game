@@ -1,6 +1,7 @@
 import { LitElement, html } from "lit";
 import { customElement, state } from "lit/decorators.js";
-import { GameType } from "../../../core/game/Game";
+import { TERRON_SPAWN_GRACE_SECONDS } from "../../../core/configuration/TerronTuning";
+import { GameType, PlayerType } from "../../../core/game/Game";
 import { GameUpdateType } from "../../../core/game/GameUpdates";
 import { GameView } from "../../../core/game/GameView";
 import { Controller } from "../../Controller";
@@ -96,9 +97,49 @@ export class HeadsUpMessage extends LitElement implements Controller {
       this.game.isSpawnImmunityActive() &&
       ticksSinceSpawnEnd < showImmunityHudDuration;
 
+    this.lateJoin = this.computeLateJoin();
+
     this.isVisible =
-      this.game.inSpawnPhase() || this.isPaused || this.isImmunityActive;
+      this.game.inSpawnPhase() ||
+      this.isPaused ||
+      this.isImmunityActive ||
+      this.lateJoin !== null;
     this.requestUpdate();
+  }
+
+  // terron 14.10: ПОЗДНИЙ ВХОД. Зашёл в идущий матч без земли — подсказываем
+  // кликнуть по племени (или честно говорим, что племён не осталось); взял
+  // племя — показываем остаток личной защиты.
+  private lateJoin: { key: string; seconds?: number } | null = null;
+
+  private computeLateJoin(): { key: string; seconds?: number } | null {
+    if (this.game.config().isReplay() || this.game.inSpawnPhase()) return null;
+    if (this.game.myClientID() === undefined) return null;
+    const me = this.game.myPlayer();
+    if (me !== null && me.hasSpawned()) {
+      const left = me.lateJoinImmuneUntil() - this.game.ticks();
+      return left > 0
+        ? {
+            key: "heads_up_message.late_join_protected",
+            seconds: Math.ceil(left / 10),
+          }
+        : null;
+    }
+    // Грейс спавна ещё идёт — тут обычная подсказка «выбери место».
+    if (
+      me !== null &&
+      this.game.elapsedGameSeconds() <= TERRON_SPAWN_GRACE_SECONDS
+    ) {
+      return null;
+    }
+    const tribes = this.game
+      .players()
+      .some((p) => p.type() === PlayerType.Bot && p.isAlive());
+    return {
+      key: tribes
+        ? "heads_up_message.late_join_pick"
+        : "heads_up_message.late_join_none",
+    };
   }
 
   // terron 20.07 (запрос владельца): пока матч не начался, показываем не просто
@@ -109,6 +150,11 @@ export class HeadsUpMessage extends LitElement implements Controller {
   }
 
   private getMessage(): string {
+    if (this.lateJoin !== null && !this.isPaused) {
+      return translateText(this.lateJoin.key, {
+        seconds: this.lateJoin.seconds ?? 0,
+      });
+    }
     if (this.isPaused) {
       if (this.game.config().gameConfig().gameType === GameType.Singleplayer) {
         return translateText("heads_up_message.singleplayer_game_paused");

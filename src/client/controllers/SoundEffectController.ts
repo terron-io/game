@@ -3,7 +3,12 @@ import { UnitType } from "../../core/game/Game";
 import { GameUpdateType } from "../../core/game/GameUpdates";
 import { GameView, UnitView } from "../../core/game/GameView";
 import { Controller } from "../Controller";
-import { buzz } from "../Haptics";
+import {
+  buzz,
+  buzzPattern,
+  NUKE_BLAST_PATTERN,
+  NUKE_LAUNCH_PATTERN,
+} from "../Haptics";
 import { PlaySoundEffectEvent, SoundEffect } from "../sound/Sounds";
 
 export class SoundEffectController implements Controller {
@@ -66,15 +71,15 @@ export class SoundEffectController implements Controller {
     switch (unit.type()) {
       case UnitType.AtomBomb:
         this.emit("atom-launch");
-        if (myNuke) buzz("heavy");
+        if (myNuke) buzzPattern(NUKE_LAUNCH_PATTERN);
         break;
       case UnitType.HydrogenBomb:
         this.emit("hydrogen-launch");
-        if (myNuke) buzz("heavy");
+        if (myNuke) buzzPattern(NUKE_LAUNCH_PATTERN);
         break;
       case UnitType.MIRV:
         this.emit("mirv-launch");
-        if (myNuke) buzz("heavy");
+        if (myNuke) buzzPattern(NUKE_LAUNCH_PATTERN);
         break;
       case UnitType.Warship:
         if (unit.owner() === myPlayer) this.emit("build-warship");
@@ -98,6 +103,12 @@ export class SoundEffectController implements Controller {
     if (unit.isActive()) return;
     if (!unit.reachedTarget()) return;
     this.emit(sound);
+    // terron 07.10: раскат — когда взорвалась СВОЯ ракета или прилетело ПО ТЕБЕ.
+    const me = this.game.myPlayer();
+    if (me === null) return;
+    const dst = unit.targetTile();
+    const onMe = dst !== undefined && this.game.owner(dst) === me;
+    if (unit.owner() === me || onMe) buzzPattern(NUKE_BLAST_PATTERN);
   }
 
   private emit(sound: SoundEffect): void {

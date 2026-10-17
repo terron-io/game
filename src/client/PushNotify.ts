@@ -40,7 +40,38 @@ export type EnableResult =
 
 const SW_URL = "/sw.js";
 
+/**
+ * terron 07.10: в Android-апке Push API нет (WebView), пуши идут через FCM.
+ * Мост ставит закрытый модуль AndroidApp при старте апки; в опенсорсе его нет,
+ * там остаётся только веб-путь. Сервер хранит такую подписку в той же таблице
+ * с адресом "fcm:<токен>" — темы и привязка к аккаунту общие.
+ */
+export interface NativePushBridge {
+  /** "fcm:" (Android) или "apns:" (iOS); у старых сборок поля нет — FCM. */
+  prefix?(): string;
+  state(): PushState;
+  /** Токен FCM; ask — можно спросить разрешение. null — нет разрешения/сбой. */
+  token(ask: boolean): Promise<string | null>;
+  topics(): PushTopic[];
+  setTopics(t: PushTopic[]): void;
+  currentToken(): string | null;
+}
+
+/** Адрес подписки апки на сервере: префикс транспорта + токен. */
+function nativeEndpoint(token: string): string {
+  return (nativePush()?.prefix?.() ?? "fcm:") + token;
+}
+
+function nativePush(): NativePushBridge | null {
+  if (typeof window === "undefined") return null;
+  return (
+    (window as unknown as { __terronNativePush?: NativePushBridge })
+      .__terronNativePush ?? null
+  );
+}
+
 export function pushSupported(): boolean {
+  if (nativePush()) return true;
   return (
     typeof navigator !== "undefined" &&
     "serviceWorker" in navigator &&
@@ -51,6 +82,8 @@ export function pushSupported(): boolean {
 }
 
 export function pushState(): PushState {
+  const n = nativePush();
+  if (n) return n.state();
   if (!pushSupported()) return "unsupported";
   const p = Notification.permission;
   return p === "granted" || p === "denied" ? p : "default";
@@ -143,6 +176,8 @@ async function readyWorker(): Promise<ServiceWorkerRegistration | null> {
 }
 
 export async function isSubscribed(): Promise<boolean> {
+  const n = nativePush();
+  if (n) return n.state() === "granted" && n.topics().length > 0;
   if (!pushSupported() || Notification.permission !== "granted") return false;
   try {
     const reg = await navigator.serviceWorker.getRegistration();
@@ -159,6 +194,8 @@ export async function isSubscribed(): Promise<boolean> {
 export async function enablePush(
   topic: PushTopic = "diamond",
 ): Promise<EnableResult> {
+  const n = nativePush();
+  if (n) return enableNativePush(n, topic);
   if (!pushSupported()) return "unsupported";
   // Отказывал раньше — системный запрос молча вернёт "denied" и сожжёт вид
   // «мы спросили». Сразу отправляем в инструкцию.
@@ -201,6 +238,13 @@ export async function enablePush(
  * например алмазный матч, остаются). Нет подписки — делать нечего.
  */
 export async function disablePushTopic(topic: PushTopic): Promise<void> {
+  const n = nativePush();
+  if (n) {
+    const t = n.currentToken();
+    n.setTopics(n.topics().filter((x) => x !== topic));
+    if (t) await postUnsubscribe("/push/unsubscribe-topic", { endpoint: nativeEndpoint(t), topic });
+    return;
+  }
   if (!pushSupported()) return;
   try {
     const reg = await navigator.serviceWorker.getRegistration();
@@ -217,6 +261,13 @@ export async function disablePushTopic(topic: PushTopic): Promise<void> {
 }
 
 export async function disablePush(): Promise<void> {
+  const n = nativePush();
+  if (n) {
+    const t = n.currentToken();
+    n.setTopics([]);
+    if (t) await postUnsubscribe("/push/unsubscribe", { endpoint: nativeEndpoint(t) });
+    return;
+  }
   if (!pushSupported()) return;
   try {
     const reg = await navigator.serviceWorker.getRegistration();
@@ -266,14 +317,56 @@ function langChosenExplicitly(): boolean {
   }
 }
 
+async function enableNativePush(
+  n: NativePushBridge,
+  topic: PushTopic,
+): Promise<EnableResult> {
+  if (n.state() === "denied") return "denied";
+  const already = n.topics().includes(topic);
+  const token = await n.token(true);
+  if (!token) return n.state() === "denied" ? "denied" : "error";
+  const topics = Array.from(new Set([...n.topics(), topic]));
+  try {
+    await sendNativeSubscription(token, topics);
+  } catch (e) {
+    console.warn("[push] подписка FCM не удалась:", e);
+    return "error";
+  }
+  n.setTopics(topics);
+  return already ? "already" : "ok";
+}
+
+/** Подписка апки на сервер (и при смене токена FCM — из AndroidApp). */
+export async function sendNativeSubscription(
+  token: string,
+  topics: PushTopic[],
+): Promise<void> {
+  await postSubscription({ endpoint: nativeEndpoint(token), keys: {} }, topics);
+}
+
+async function postUnsubscribe(path: string, body: unknown): Promise<void> {
+  await fetch(`${getApiBase()}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    keepalive: true,
+  }).catch(() => undefined);
+}
+
 async function sendSubscription(
   sub: PushSubscription,
   topic: PushTopic,
 ): Promise<void> {
-  const json = sub.toJSON() as {
-    endpoint?: string;
-    keys?: { p256dh?: string; auth?: string };
-  };
+  await postSubscription(
+    sub.toJSON() as { endpoint?: string; keys?: { p256dh?: string; auth?: string } },
+    [topic],
+  );
+}
+
+async function postSubscription(
+  json: { endpoint?: string; keys?: { p256dh?: string; auth?: string } },
+  topics: PushTopic[],
+): Promise<void> {
   let tz = "";
   try {
     tz = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
@@ -292,7 +385,7 @@ async function sendSubscription(
     body: JSON.stringify({
       endpoint: json.endpoint,
       keys: json.keys,
-      topics: [topic],
+      topics,
       tz,
       // Язык ИНТЕРФЕЙСА — то, на чём игрок читает игру прямо сейчас.
       lang: getCurrentLang(),
@@ -373,6 +466,23 @@ export type BrowserGuide = { name: string; steps: string[] };
  * Яндекс.Браузеру (заметная доля РФ-аудитории) покажется чужая инструкция.
  */
 export function browserGuide(ua = navigator.userAgent): BrowserGuide {
+  // terron 07.10: в апке разрешение живёт в настройках Android, а не браузера.
+  if (nativePush()) {
+    return {
+      name: "TERRON",
+      steps: [
+        L(
+          "Открой «Настройки» телефона → «Приложения» → TERRON.",
+          "Open phone Settings → Apps → TERRON.",
+        ),
+        L(
+          "«Уведомления» → включи.",
+          "Notifications → turn on.",
+        ),
+        L("Вернись в игру.", "Return to the game."),
+      ],
+    };
+  }
   const has = (s: string) => ua.includes(s);
   const android = has("Android");
   // iOS 13+ на iPad притворяется макбуком — ловим по тач-точкам.

@@ -208,6 +208,18 @@ export class AbstractGraphBuilder {
   private readonly clustersX: number;
   private readonly clustersY: number;
   private readonly tileBFS: BFSGrid;
+  // terron 15.10: метки целей обхода кластера (штамп поколения).
+  private readonly targetStamp: Uint32Array;
+  private targetGen = 0;
+  private nextTargetGen(): number {
+    if (++this.targetGen > 0xfffffff0) {
+      this.targetStamp.fill(0);
+      this.targetGen = 1;
+    }
+    return this.targetGen;
+  }
+  private readonly isWaterTile = (tile: number): boolean =>
+    this.map.isWater(tile);
   private waterComponents: ConnectedComponents;
 
   // Build state
@@ -235,6 +247,7 @@ export class AbstractGraphBuilder {
     this.clustersX = Math.ceil(this.width / clusterSize);
     this.clustersY = Math.ceil(this.height / clusterSize);
     this.tileBFS = new BFSGrid(this.width * this.height);
+    this.targetStamp = new Uint32Array(this.width * this.height);
     this.waterComponents = new ConnectedComponents(map);
   }
 
@@ -568,37 +581,32 @@ export class AbstractGraphBuilder {
     const reachable = new Map<number, number>();
     let foundCount = 0;
 
-    this.tileBFS.search(
+    // terron 15.10 ПЕРФ: специализированный обход (BFSGrid.searchInRect) —
+    // тот же результат, без двух замыканий на тайл и без постановки в очередь
+    // тайлов за прямоугольником кластера. Цели — штампом в общем массиве.
+    const gen = this.nextTargetGen();
+    const stampArr = this.targetStamp;
+    for (const node of targetNodes) stampArr[node.tile] = gen;
+    const total = targetNodes.length;
+    this.tileBFS.searchInRect(
       this.map.width(),
       this.map.height(),
       from,
       maxDistance,
-      (tile: number) => this.map.isWater(tile),
+      minX,
+      maxX,
+      minY,
+      maxY,
+      this.isWaterTile,
+      stampArr,
+      gen,
       (tile: number, dist: number) => {
-        const x = this.map.x(tile);
-        const y = this.map.y(tile);
-
-        // Reject if outside of bounding box (except start/target)
-        const isStartOrTarget = tile === from || tileToNodeId.has(tile);
-        if (
-          !isStartOrTarget &&
-          (x < minX || x > maxX || y < minY || y > maxY)
-        ) {
-          return null;
-        }
-
-        // Check if this tile is one of our target nodes
         const nodeId = tileToNodeId.get(tile);
-
-        if (nodeId !== undefined) {
-          reachable.set(nodeId, dist);
-          foundCount++;
-
-          // Early exit if we've found all target nodes
-          if (foundCount === targetNodes.length) {
-            return dist; // Return to stop BFS
-          }
-        }
+        if (nodeId === undefined) return false;
+        reachable.set(nodeId, dist);
+        foundCount++;
+        // Early exit if we've found all target nodes
+        return foundCount === total;
       },
     );
 

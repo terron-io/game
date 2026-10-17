@@ -252,6 +252,10 @@ class PerfMeter {
         // terron 05.09: разрез «Стабильности» в даше — устройство и площадка.
         platform: clientPlatform(),
         host: Host.kind(),
+        // terron 07.10: плечо эксперимента PhoneSaver (null — вне его).
+        ps:
+          (window as unknown as { __terronPhoneSaver?: string | null })
+            .__terronPhoneSaver ?? null,
         wf: Math.round(this.worstFrame),
         wfT: this.worstFrameTick,
         wfS: this.worstFrameS,

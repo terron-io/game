@@ -12,11 +12,18 @@
 //    чужой обороны рискованно: рванёт там, где его остановили.
 import {
   TERRON_TRAINS_SPEED,
-  TERRON_TRAINS_TARGET_SNAP,
   TERRON_TRAINS_STEP_EVERY,
+  TERRON_TRAINS_TARGET_SNAP,
   TERRON_TRAINS_TICK_SLACK,
 } from "../configuration/TerronTuning";
-import { Execution, Game, MessageType, Player, Unit, UnitType } from "../game/Game";
+import {
+  Execution,
+  Game,
+  MessageType,
+  Player,
+  Unit,
+  UnitType,
+} from "../game/Game";
 import { TileRef } from "../game/GameMap";
 import { railPath, railTilesFrom } from "../game/RailReach";
 import { detonateDroneBlast } from "./SuicideDroneExecution";
@@ -131,16 +138,20 @@ export class DoomTrainExecution implements Execution {
     // фиксированном лимите длинный рейс обрывался взрывом посреди пути.
     this.deadline =
       ticks +
-      Math.ceil((this.path.length * TERRON_TRAINS_STEP_EVERY) / TERRON_TRAINS_SPEED) *
+      Math.ceil(
+        (this.path.length * TERRON_TRAINS_STEP_EVERY) / TERRON_TRAINS_SPEED,
+      ) *
         2 +
       TERRON_TRAINS_TICK_SLACK;
-    const cost = this.mg.unitInfo(UnitType.DoomTrain).cost(this.mg, this.player);
+    const cost = this.mg
+      .unitInfo(UnitType.DoomTrain)
+      .cost(this.mg, this.player);
     if (this.player.gold() < cost) {
       this.active = false;
       return;
     }
     this.player.removeGold(cost);
-    this.train = this.player.buildUnit(UnitType.DoomTrain, depot.tile(), {});
+    this.train = this.player.buildUnitPrepaid(UnitType.DoomTrain, depot.tile(), {});
     // Цель едет НА ЮНИТЕ — клиент рисует по ней круг взрыва, пока состав в
     // пути (тем же полем пользуется Дора для точки прилёта).
     this.train.setTargetTile(goal);
@@ -181,7 +192,11 @@ export class DoomTrainExecution implements Execution {
     }
     // Состав ползёт: шаг раз в TERRON_TRAINS_STEP_EVERY тиков.
     if ((ticks - this.startedAt) % TERRON_TRAINS_STEP_EVERY !== 0) return;
-    for (let i = 0; i < TERRON_TRAINS_SPEED && this.idx < this.path.length; i++) {
+    for (
+      let i = 0;
+      i < TERRON_TRAINS_SPEED && this.idx < this.path.length;
+      i++
+    ) {
       const next = this.path[this.idx++];
       // ⚠️ terron 24.08 — РАЗРЫВ ЛОВИМ ПО ТОЙ ЖЕ СЕТИ, ПО КОТОРОЙ СТРОИЛИ ПУТЬ.
       //

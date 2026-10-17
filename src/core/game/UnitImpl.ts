@@ -183,7 +183,7 @@ export class UnitImpl implements Unit {
       targetable: this._targetable,
       lastPos: this._lastTile,
       health: this.hasHealth() ? Number(this._health) : undefined,
-      underConstruction: this._underConstruction,
+      underConstruction: this.isUnderConstruction(),
       targetUnitId: this._targetUnit?.id() ?? undefined,
       targetTile: this.targetTile() ?? undefined,
       missileTimerQueue: this._missileTimerQueue,
@@ -205,7 +205,7 @@ export class UnitImpl implements Unit {
       // terron: 1/2 — подлодка (засвечена/скрыта), 3 — пиратская лодка
       // (спрайт), 4 — тихий десант пирата (скрыт от врага).
       // 5 — лодка ИДЁТ на точку блокады (клиент рисует ей пунктирную трассу
-      // к флагу: без этого «нихуя не понятно, активировался скилл или нет»).
+      // к флагу: без этого «ничего не понятно, активировался скилл или нет»).
       subState: this.isSubmarine()
         ? this.isStealthed()
           ? 2
@@ -772,7 +772,10 @@ export class UnitImpl implements Unit {
   }
 
   isUnderConstruction(): boolean {
-    return this._underConstruction;
+    // terron 07.10: ЛЕНД-ЛИЗ — недоплаченное здание «Изгоя» стоит как недострой:
+    // всё, что недострой не делает (население, торговля, стрельба, станции),
+    // не делает и оно. Второй системы «выключенных» зданий не заводим.
+    return this._underConstruction || this._owner.isUnitArrested(this._id);
   }
 
   setUnderConstruction(underConstruction: boolean): void {
@@ -800,6 +803,9 @@ export class UnitImpl implements Unit {
   }
 
   isInCooldown(): boolean {
+    // terron 12.10: у аэропорта дрон ОДИН на любом уровне (решение владельца:
+    // «никаких одновременных запусков»). У шахт и ПВО уровень = число стволов.
+    if (this._type === UnitType.Airport) return this._missileTimerQueue.length >= 1;
     return this._missileTimerQueue.length === this._level;
   }
 

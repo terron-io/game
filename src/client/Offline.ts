@@ -43,7 +43,9 @@ export function reportNetworkAlive(): void {
 // terron: карты, ВШИТЫЕ в нативный офлайн-бандл (scripts/build-offline-bundle.sh).
 // В апке это локальные файлы → фетчатся офлайн, даже если их нет в MapCache.
 // Ключ — lowercase-имя папки карты (как folderOf / mapKey.toLowerCase()).
-export const BUNDLED_OFFLINE_MAPS = new Set([
+declare const __OFFLINE_MAPS__: string | undefined;
+
+const DEFAULT_OFFLINE_MAPS = [
   "world",
   "europe",
   "northamerica",
@@ -51,7 +53,24 @@ export const BUNDLED_OFFLINE_MAPS = new Set([
   "asia",
   "africa",
   "japan",
-]);
+];
+
+// terron 07.10: список задаёт сборка (OFFLINE_MAPS, через запятую) — Android
+// шипит одну карту, iOS семь. Он ОБЯЗАН совпадать с прунингом в
+// build-offline-bundle.sh: иначе офлайн предложим карту, файлов которой нет.
+export function offlineMapsFrom(raw: string | undefined): string[] {
+  const list = (raw ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => /^[a-z0-9_]+$/.test(s));
+  return list.length > 0 ? list : DEFAULT_OFFLINE_MAPS;
+}
+
+export const BUNDLED_OFFLINE_MAPS = new Set(
+  offlineMapsFrom(
+    typeof __OFFLINE_MAPS__ === "string" ? __OFFLINE_MAPS__ : undefined,
+  ),
+);
 
 // Доступна ли карта офлайн за счёт вшитого бандла.
 // ⚠️ Наборов ДВА, и путать их нельзя: в мобильной апке вшиты 7 карт (там лимит

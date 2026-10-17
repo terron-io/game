@@ -18,6 +18,7 @@ import { Cell, UnitType } from "../../core/game/Game";
 import { GameView } from "../../core/game/GameView";
 import { Controller } from "../Controller";
 import { TransformHandler } from "../TransformHandler";
+import { OverlaySurface } from "./OverlayCanvas";
 
 const POLL_MS = 250; // как часто опрашиваем фронт (совпадает с tick-интервалом)
 const SPAWN_MS = 550; // «редко»: не чаще одного танка раз в ~0.55с
@@ -56,6 +57,7 @@ interface FrontPos {
 }
 
 export class TankFrontController implements Controller {
+  private readonly surface = new OverlaySurface();
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private img = new Image();
@@ -69,8 +71,6 @@ export class TankFrontController implements Controller {
   private polling = false;
   private lastSpawn = 0;
   private destroyed = false;
-  private cssW = 0;
-  private cssH = 0;
 
   constructor(
     private readonly game: GameView,
@@ -215,19 +215,9 @@ export class TankFrontController implements Controller {
     const ctx = this.ctx;
     if (!canvas || !ctx) return;
 
-    const dpr = window.devicePixelRatio || 1;
     const w = window.innerWidth;
     const h = window.innerHeight;
-    if (w !== this.cssW || h !== this.cssH) {
-      this.cssW = w;
-      this.cssH = h;
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-    }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    if (!this.hasTanks || !this.imgReady) {
+    if (!this.surface.prepare(canvas, ctx, this.hasTanks && this.imgReady)) {
       if (this.tanks.length) this.tanks = [];
       return;
     }
@@ -282,7 +272,12 @@ export class TankFrontController implements Controller {
         const s = this.transformHandler.worldToScreenCoordinates(
           new Cell(b.x, b.y),
         );
-        if (s.x < -bsize || s.x > w + bsize || s.y < -bsize || s.y > h + bsize) {
+        if (
+          s.x < -bsize ||
+          s.x > w + bsize ||
+          s.y < -bsize ||
+          s.y > h + bsize
+        ) {
           continue;
         }
         this.drawTank(ctx, s.x, s.y - bsize, bsize, 0, pulse);

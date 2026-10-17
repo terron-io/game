@@ -23,6 +23,7 @@ import {
   type EconomyRules,
   type NamedSkin,
   type PayPacks,
+  type PtsPack,
   type ShopItem,
   type WalletTx,
 } from "./Api";
@@ -33,7 +34,12 @@ import { modalHeader } from "./components/ui/ModalHeader";
 import { uiIcon } from "./components/ui/UiIcon";
 import { openPageFrom } from "./PageReturn";
 import { reportPayFunnel } from "./PayFunnel";
-import { ourPaymentsAllowed, payHost } from "./PayGate";
+import type { PlayProduct } from "./AndroidApp";
+import type { StoreClaim, StoreProduct } from "./IosStore";
+import { isAndroidNativeHost, isIosNativeHost, ourPaymentsAllowed, payHost } from "./PayGate";
+import { primeGiftLabel } from "./PrimeLabel";
+import { offerTopup } from "./TopupOffer";
+import { packPriceLabel, setWallet } from "./WalletStore";
 import {
   platformConsume,
   platformPendingPtsTags,
@@ -43,6 +49,11 @@ import {
   ptsOf,
 } from "./PlatformPay";
 import { renderSkinPreview } from "./SkinPreview";
+import { isLoggedIn } from "./Auth";
+import { openLoginPopup } from "./LoginPopup";
+
+const PENDING_PAY_KEY = "terron_pending_pay";
+const PENDING_PAY_TTL_MS = 10 * 60 * 1000;
 import { isDevSite, L, translateText } from "./Utils";
 
 // terron: имя скина магазина по i18n-ключу shop_skins.<sku> (масштабируемо на
@@ -60,24 +71,6 @@ function skinTitle(i: { sku?: string; title?: string }): string {
  * Создание/редактура своих скинов — отдельно, в «Скины» (/skins). Куплённое
  * можно взять основой в редакторе и дать ему имя.
  */
-/**
- * terron 25.08: ПОДАРОЧНЫЙ PRIME В ВИТРИНЕ. Любой донат включает TERRON Prime
- * (лестница по пакетам — platform-api/src/orders.ts), и покупатель обязан это
- * видеть ДО оплаты, а не узнавать постфактум.
- *
- * ⚠️ Подпись собирается здесь, а не берётся из серверного `primeLabel`: тот
- * только по-русски, а витрина двуязычна. Числительные — руками: translateText
- * умеет лишь простую подстановку, ICU-плюралей у нас нет (память
- * icu-plurals-not-supported), а тут винительный падеж («на неделю», «на 2
- * недели», «на 5 недель»).
- */
-function ruPlural(n: number, one: string, few: string, many: string): string {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
-  return many;
-}
 
 /**
  * Ссылка на страницу «что такое Prime». terron 26.08: слово Prime встречалось
@@ -99,23 +92,8 @@ function primeLink(text: string): TemplateResult {
   >`;
 }
 
-export function primeGiftLabel(days: number): string {
-  if (days <= 0) return "";
-  // Ровные месяцы (60/120 дней) показываем месяцами — «на 4 месяца» читается
-  // лучше, чем «на 17 недель». Остальное — недели.
-  if (days % 30 === 0) {
-    const m = days / 30;
-    return L(
-      `+ Prime на ${m} ${ruPlural(m, "месяц", "месяца", "месяцев")}`,
-      `+ Prime for ${m} month${m === 1 ? "" : "s"}`,
-    );
-  }
-  const w = Math.max(1, Math.round(days / 7));
-  return L(
-    `+ Prime на ${w === 1 ? "" : w + " "}${ruPlural(w, "неделю", "недели", "недель")}`,
-    `+ Prime for ${w === 1 ? "a week" : `${w} weeks`}`,
-  );
-}
+
+export { primeGiftLabel };
 
 @customElement("shop-page")
 export class ShopPage extends BaseModal {
@@ -141,6 +119,10 @@ export class ShopPage extends BaseModal {
   // должен покупать ПТС в нашем интерфейсе, а не на чужой вёрстке.
   @state() private pay: PayPacks | null = null;
   @state() private buying: string | null = null;
+  /** terron 06.10: выбранный способ оплаты на сайте (null = первый из списка сервера). */
+  @state() private payMethod: string | null = null;
+  /** Вошёл ли игрок — кнопка «Досье» / «Войти» в шапке магазина. */
+  @state() private signedIn = false;
   // каталог: фильтр по ТИПУ (режиму) + по тегу (флаги/мемы)
   @state() private catType: "tile" | "stretch" | "static" = "tile";
   @state() private catTag: string | null = null;
@@ -264,6 +246,20 @@ export class ShopPage extends BaseModal {
             L("Пополнить ПТС", "Top up PTS"),
           )}
         </span>
+        <!-- terron 10.10: магазин — полноэкранный слой поверх шапки сайта, и
+             попасть из него в своё досье было нечем (репорт в «тз карты»). -->
+        <button
+          class="t-btn"
+          style="padding:5px 10px;font-size:13px"
+          @click=${() =>
+            this.signedIn
+              ? window.showPage?.("page-profile")
+              : openLoginPopup()}
+        >
+          ${this.signedIn
+            ? translateText("dossier.title")
+            : translateText("main.sign_in")}
+        </button>
       </div>`,
     });
   }
@@ -326,6 +322,8 @@ export class ShopPage extends BaseModal {
    */
   private renderTopup(): TemplateResult {
     if (this.platformShop) return this.renderPlatformTopup();
+    if (this.androidShop) return this.renderPlayTopup();
+    if (this.iosShop || this.iosShopGuest) return this.renderStoreTopup();
     if (this.embedded) return html``;
     const pay = this.pay;
     if (!pay) {
@@ -350,13 +348,22 @@ export class ShopPage extends BaseModal {
         )}
       </div>`;
     }
+    const methods = pay.providers ?? [];
+    const method = this.currentPayMethod();
+    const usd = method === "xsolla";
     return html`
       ${this.renderBonusNote(
-        L(
-          "ПТС тратятся на скины и слоты. Оплата картой или через СБП.",
-          "PTS buy skins and slots. Card or SBP payment.",
-        ),
+        usd
+          ? L(
+              "ПТС тратятся на скины и слоты. Оплата зарубежной картой.",
+              "PTS buy skins and slots. Pay with an international card.",
+            )
+          : L(
+              "ПТС тратятся на скины и слоты. Оплата картой или через СБП.",
+              "PTS buy skins and slots. Card or SBP payment.",
+            ),
       )}
+      ${methods.length > 1 ? this.renderPayMethods(methods, method) : ""}
       <!-- terron 26.08 (просьба владельца): пакетов ровно шесть, поэтому сетка
            ЖЁСТКО 3×2, а не auto-fill — иначе на широком экране выходило 4+2, и
            «лестница» пакетов читалась как случайная россыпь. Узкие экраны
@@ -370,13 +377,23 @@ export class ShopPage extends BaseModal {
             primeDays: p.primeDays ?? 0,
             price: busy
               ? L("Открываем…", "Opening…")
-              : `${p.priceRub.toLocaleString("ru-RU")} ₽`,
+              : usd
+                ? ShopPage.xsollaPriceLabel(p)
+                : `${p.priceRub.toLocaleString("ru-RU")} ₽`,
             disabled: busy,
             onBuy: () => void this.startPayment(p.sku),
           });
         })}
       </div>
       ${this.renderPrimeNote()}
+      ${usd && (pay.packs[0]?.xsollaPrice?.currency ?? "USD") === "USD"
+        ? html`<div class="t-muted" style="font-size:11.5px;margin-top:12px">
+            ${L(
+              "Цена в долларах — ориентир: в окне оплаты она будет в твоей валюте.",
+              "The dollar price is a guide: checkout shows it in your currency.",
+            )}
+          </div>`
+        : ""}
       <div class="t-muted" style="font-size:11.5px;margin-top:12px">
         ${L(
           "Оплата проходит на стороне платёжного сервиса — карточные данные к нам не попадают. ПТС зачисляются автоматически после подтверждения оплаты.",
@@ -1064,13 +1081,30 @@ export class ShopPage extends BaseModal {
     this.msg = "";
     this.requestUpdate();
     const r = await buyItem(sku, currency);
+    if (!r.ok && r.error === "insufficient funds" && currency === "pts") {
+      // terron 08.10: вместо тупика «Недостаточно средств» — окно с точной
+      // нехваткой и ближайшим пакетом (TopupOffer.ts).
+      this.busy = "";
+      this.requestUpdate();
+      void offerTopup(this.items.find((i) => i.sku === sku)?.pricePts ?? undefined);
+      return;
+    }
+    if (!r.ok && r.error === "unauthorized") {
+      this.busy = "";
+      this.requestUpdate();
+      openLoginPopup(
+        L(
+          "Покупки хранятся на аккаунте — войди, чтобы купить.",
+          "Purchases are kept on your account — sign in to buy.",
+        ),
+      );
+      return;
+    }
     if (!r.ok) {
       this.msg =
         r.error === "insufficient funds"
           ? L("Недостаточно средств.", "Insufficient funds.")
-          : r.error === "unauthorized"
-            ? L("Войди в аккаунт.", "Sign in to your account.")
-            : r.error === "already owned"
+          : r.error === "already owned"
               ? L("Уже куплено.", "Already owned.")
               : L(`Ошибка: ${r.error ?? "?"}`, `Error: ${r.error ?? "?"}`);
     } else {
@@ -1469,6 +1503,7 @@ export class ShopPage extends BaseModal {
     if (args?.tab === "topup") this.openTab("topup");
     this.showPayResult();
     void this.load();
+    void this.resumePendingPayment();
     // terron 17.09: на площадке provider спрашиваем ПРИ КАЖДОМ ОТКРЫТИИ. Раньше —
     // один раз в connectedCallback, а элемент живёт в index.html и подключается
     // ДО готовности SDK: `platformPurchasesAvailable()` был false, запрос не
@@ -1516,12 +1551,29 @@ export class ShopPage extends BaseModal {
     if (this.embedded) void this.loadPay(); // площадка: узнать provider
     // SDK поднимается позже страницы — переспрашиваем, когда он готов.
     window.addEventListener("gp-ready", this.onGpReady);
+    window.addEventListener("terron-open-shop", this.onOpenShop);
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("gp-ready", this.onGpReady);
+    window.removeEventListener("terron-open-shop", this.onOpenShop);
   }
+
+  /** terron 08.10: «+» в шапке сайта и окно «не хватает алмазов» открывают
+   *  магазин сразу на нужной вкладке, без перезагрузки (WalletStore.openShop). */
+  private onOpenShop = (e: Event): void => {
+    const tab = (e as CustomEvent<string>).detail;
+    window.showPage?.("page-shop");
+    if (
+      tab === "topup" ||
+      tab === "history" ||
+      tab === "earn" ||
+      tab === "catalog"
+    ) {
+      this.openTab(tab);
+    }
+  };
 
   private onGpReady = (): void => {
     if (this.embedded) void this.loadPay();
@@ -1542,7 +1594,13 @@ export class ShopPage extends BaseModal {
 
   /** Вкладка «Пополнить» есть либо у своей платёжки, либо у витрины площадки. */
   private get topupAvailable(): boolean {
-    return !this.embedded || this.platformShop;
+    return (
+      !this.embedded ||
+      this.platformShop ||
+      this.androidShop ||
+      this.iosShop ||
+      this.iosShopGuest
+    );
   }
 
   @state() private platformBuying: string | null = null;
@@ -1698,7 +1756,7 @@ export class ShopPage extends BaseModal {
     // Карточка ровно та же, что у скинов (.t-skincard + .t-skinprev +
     // .t-skinname + сплит-кнопка цены) — витрина должна выглядеть одним
     // магазином, а не двумя разными (замечание владельца 21.08).
-    return html`<div class="t-skincard">
+    return html`<div class="t-skincard pay-card">
       <!-- ⚠️ terron 26.08: ГОРКА, а не одна цифра. Разницу между 50 и 2000
            глаз ловит по РАЗМЕРУ кучи, а число рядом её называет. -->
       <div
@@ -1711,6 +1769,7 @@ export class ShopPage extends BaseModal {
           ${gemPile(pts)}
         </div>
         <span
+          class="pay-total"
           style="display:inline-flex;align-items:center;gap:5px;font-family:var(--t-display);font-weight:700;font-size:19px;line-height:1;color:var(--t-parchment,#fdfcf7)"
           >${coin("pts", 14)} ${pts.toLocaleString("ru-RU")}</span
         >
@@ -1729,6 +1788,9 @@ export class ShopPage extends BaseModal {
       <!-- terron 20.09 (решение владельца): сверху на картинке — ИТОГ (100), снизу
            под ней — из чего он сложился, пока бонус действует: «50 + 50». Было
            «50 + бонус» — слово без цифры. Без бонуса — просто «50 алмазов». -->
+      <!-- terron 14.10: на телефоне карточка становится строкой (иконка · текст ·
+           цена) — обёртка pay-info держит название и строку Prime одной колонкой. -->
+      <div class="pay-info">
       <div class="t-skinname">
         ${bonus
           ? html`${o.nominal.toLocaleString("ru-RU")}
@@ -1747,6 +1809,7 @@ export class ShopPage extends BaseModal {
             ${primeLink(primeGiftLabel(o.primeDays))}
           </div>`
         : ""}
+      </div>
       <div class="shop-split">
         <button class="shop-half pts" ?disabled=${o.disabled} @click=${o.onBuy}>
           ${o.price}
@@ -1831,12 +1894,330 @@ export class ShopPage extends BaseModal {
   }
 
   private async loadPay(): Promise<void> {
+    // terron 07.10: Android-апка — сперва страна Google Play (RU → Pally,
+    // иначе Google Play Billing), без неё сервер не скажет, чем платить.
+    if (isAndroidNativeHost()) {
+      await this.loadAndroidPay();
+      return;
+    }
+    // terron 14.10: iOS-апка — витрина App Store (в России товаров не будет).
+    if (isIosNativeHost()) {
+      await this.loadIosPay();
+      return;
+    }
     // На площадке /pay/packs спрашиваем всегда: ответ говорит, включены ли
     // покупки через площадку (provider), без него витрины площадки нет.
     if (this.embedded && !platformPurchasesAvailable()) return;
     this.pay = await getPayPacks();
     this.requestUpdate();
     void this.recoverPlatformPurchases();
+  }
+
+  // ---- terron 14.10: витрина App Store в iOS-апке ---------------------------------
+
+  @state() private storeProducts: StoreProduct[] = [];
+  @state() private storeBuying: string | null = null;
+
+  private get iosShop(): boolean {
+    return (
+      this.pay?.provider === "appstore" &&
+      !!this.pay.appStoreAccountToken &&
+      this.storeProducts.length > 0
+    );
+  }
+
+  /** terron 14.10: iOS-апка без входа. Покупка App Store привязана к аккаунту
+   *  (appAccountToken), поэтому купить гость не может — но пакеты и цены видны,
+   *  а кнопка ведёт ко входу. Раньше вкладки не было вовсе, и проверяющий Apple,
+   *  не заведя аккаунт, не нашёл бы ни одной покупки (отказ 2.1). */
+  private get iosShopGuest(): boolean {
+    return (
+      this.pay?.provider === "appstore" &&
+      !this.pay.appStoreAccountToken &&
+      this.storeProducts.length > 0
+    );
+  }
+
+  private askLoginToBuy(): void {
+    openLoginPopup(
+      L(
+        "Войди, чтобы купить: покупка привязывается к аккаунту.",
+        "Sign in to buy: purchases are tied to your account.",
+      ),
+    );
+  }
+
+  private async loadIosPay(): Promise<void> {
+    const s = await import("./IosStore");
+    this.pay = await getPayPacks();
+    if (this.pay?.provider === "appstore" && s.iosStoreAvailable()) {
+      this.storeProducts = await s.storeProducts(this.pay.packs.map((p) => p.sku));
+      void this.recoverStore();
+    }
+    this.requestUpdate();
+  }
+
+  /** terron 14.10 (жалоба владельца «всё медленно, добавь лоадер»): окно Apple/Google
+   *  и проверка на сервере идут секунды — всё это время поверх витрины крутилка,
+   *  иначе кажется, что нажатие не сработало. */
+  private renderBuyOverlay(text: string): TemplateResult {
+    return html`<div
+      style="position:fixed;inset:0;z-index:9000;background:rgba(43,42,36,.45);display:flex;align-items:center;justify-content:center"
+    >
+      <div
+        style="background:var(--t-sheet,#fdfcf7);border:1px solid var(--t-ink);box-shadow:var(--t-shadow);padding:18px 22px;display:flex;align-items:center;gap:14px;font-family:var(--t-mono,monospace);font-size:14px;color:var(--t-ink)"
+      >
+        <span class="t-login-spin"></span>${text}
+      </div>
+    </div>`;
+  }
+
+  private renderStoreTopup(): TemplateResult {
+    return html`
+      ${this.storeBuying
+        ? this.renderBuyOverlay(L("Ждём App Store…", "Waiting for the App Store…"))
+        : ""}
+      ${this.pay?.bonus ? this.renderBonusNote("") : ""}
+      <div class="t-grid pay-grid">
+        ${(this.pay?.packs ?? []).map((pack) => {
+          const sp = this.storeProducts.find((x) => x.id === pack.sku);
+          if (!sp) return "";
+          const busy = this.storeBuying === pack.sku;
+          return this.renderPackCard({
+            nominal: pack.pts,
+            badge: pack.badge,
+            primeDays: pack.primeDays ?? 0,
+            price: busy ? L("Покупаем…", "Buying…") : sp.price,
+            disabled: busy || this.storeBuying !== null,
+            onBuy: () =>
+              this.pay?.appStoreAccountToken
+                ? void this.buyOnStore(pack.sku, pack.pts)
+                : this.askLoginToBuy(),
+          });
+        })}
+      </div>
+      ${this.renderPrimeNote()}
+    `;
+  }
+
+  /** Окно Apple → сервер проверяет подпись Apple и начисляет. Клиент не начисляет. */
+  private async buyOnStore(sku: string, pts: number): Promise<void> {
+    const token = this.pay?.appStoreAccountToken;
+    if (!token || this.storeBuying) return;
+    reportPayFunnel("pack_click", sku);
+    this.storeBuying = sku;
+    const before = this.pts;
+    const s = await import("./IosStore");
+    // ⚠️ terron 14.10 (TestFlight на iPad): Apple написала «You're all set», а ответ
+    // окна покупки в страницу НЕ вернулся — промис висел, сервер узнал о покупке
+    // только после перезапуска апки (добор незавершённых). Поэтому пока окно
+    // открыто, раз в 3 с добираем незавершённые транзакции сами: оплаченная
+    // покупка дойдёт до сервера, даже если ответ окна потерялся. Повторное
+    // зачисление сервер отбивает по transactionId.
+    let settled = false;
+    let watching = false;
+    const ptsOf = (id: string) => this.pay?.packs.find((p) => p.sku === id)?.pts ?? 0;
+    const finishWith = async (claims: StoreClaim[]) => {
+      if (settled) return;
+      settled = true;
+      this.storeBuying = null;
+      await this.afterStoreClaims(before, claims);
+    };
+    const watch = setInterval(() => {
+      if (settled || watching) return;
+      watching = true;
+      void s
+        .recoverStorePurchases(ptsOf)
+        .then((claims) => (claims.length > 0 ? finishWith(claims) : undefined))
+        .finally(() => (watching = false));
+    }, 3000);
+    // Окно Apple могли бросить открытым — крутилку не держим вечно.
+    const giveUp = setTimeout(() => {
+      if (!settled) this.storeBuying = null;
+    }, 180_000);
+    try {
+      const r = await s.storeBuy(sku, pts, token);
+      if (settled) return;
+      if (r.status === "canceled") {
+        settled = true;
+        this.msg = "";
+        return;
+      }
+      if (r.status === "pending") {
+        settled = true;
+        this.msg = L(
+          "Покупка ждёт подтверждения — алмазы придут, когда App Store её проведёт.",
+          "The purchase is awaiting approval — diamonds arrive once the App Store completes it.",
+        );
+        return;
+      }
+      if (r.status !== "done") {
+        settled = true;
+        this.fail(L("App Store не провёл покупку.", "The App Store did not complete the purchase."));
+        return;
+      }
+      await finishWith(r.claims);
+    } finally {
+      clearInterval(watch);
+      clearTimeout(giveUp);
+      if (!settled || this.storeBuying === sku) this.storeBuying = null;
+    }
+  }
+
+  /** Итог покупки App Store: зачислено / тестовая / не подтверждено сервером. */
+  private async afterStoreClaims(before: number, claims: StoreClaim[]): Promise<void> {
+    if (claims.some((c) => c.credited)) return this.afterPlayClaims(before, claims);
+    if (claims.some((c) => c.test)) {
+      this.msg = L(
+        "Тестовая покупка прошла проверку Apple. За тестовые покупки алмазы не начисляются.",
+        "The test purchase passed Apple's check. Test purchases don't add diamonds.",
+      );
+      return;
+    }
+    this.msg = claims.some((c) => c.refused)
+      ? L(
+          "App Store принял оплату, но сервер её ещё не подтвердил — алмазы придут при следующем открытии магазина.",
+          "The App Store accepted the payment but our server hasn't confirmed it yet — diamonds will arrive next time you open the shop.",
+        )
+      : L("Эта покупка уже была зачислена.", "This purchase was already credited.");
+  }
+
+  private recoveringStore = false;
+  private async recoverStore(): Promise<void> {
+    if (this.recoveringStore) return;
+    this.recoveringStore = true;
+    const before = this.pts;
+    try {
+      const s = await import("./IosStore");
+      const ptsOf = (sku: string) => this.pay?.packs.find((p) => p.sku === sku)?.pts ?? 0;
+      const claims = await s.recoverStorePurchases(ptsOf);
+      if (claims.length > 0) await this.afterStoreClaims(before, claims);
+    } finally {
+      this.recoveringStore = false;
+    }
+  }
+
+  // ---- terron 07.10: витрина Google Play в Android-апке -------------------------
+
+  @state() private playProducts: PlayProduct[] = [];
+  @state() private playBuying: string | null = null;
+
+  private get androidShop(): boolean {
+    return (
+      this.pay?.provider === "googleplay" &&
+      !!this.pay.playAccountTag &&
+      this.playProducts.length > 0
+    );
+  }
+
+  private async loadAndroidPay(): Promise<void> {
+    const a = await import("./AndroidApp");
+    if (!a.androidNativeApp()) {
+      // Старая оболочка без плагина: оплаты в апке нет вовсе.
+      this.pay = await getPayPacks();
+      this.requestUpdate();
+      return;
+    }
+    await a.refreshPlayCountry();
+    this.pay = await getPayPacks();
+    if (this.pay?.provider === "googleplay") {
+      this.playProducts = await a.playProducts(this.pay.packs.map((p) => p.sku));
+      void this.recoverPlay();
+    }
+    this.requestUpdate();
+  }
+
+  private renderPlayTopup(): TemplateResult {
+    return html`
+      ${this.playBuying
+        ? this.renderBuyOverlay(L("Ждём Google Play…", "Waiting for Google Play…"))
+        : ""}
+      ${this.pay?.bonus ? this.renderBonusNote("") : ""}
+      <div class="t-grid pay-grid">
+        ${(this.pay?.packs ?? []).map((pack) => {
+          const pp = this.playProducts.find((x) => x.sku === pack.sku);
+          if (!pp) return "";
+          const busy = this.playBuying === pack.sku;
+          return this.renderPackCard({
+            nominal: pack.pts,
+            badge: pack.badge,
+            primeDays: pack.primeDays ?? 0,
+            price: busy ? L("Покупаем…", "Buying…") : pp.price,
+            disabled: busy || this.playBuying !== null,
+            onBuy: () => void this.buyOnPlay(pack.sku),
+          });
+        })}
+      </div>
+      ${this.renderPrimeNote()}
+    `;
+  }
+
+  /** Окно Google → сервер проверяет у Google и начисляет. Клиент не начисляет. */
+  private async buyOnPlay(sku: string): Promise<void> {
+    const tag = this.pay?.playAccountTag;
+    if (!tag || this.playBuying) return;
+    reportPayFunnel("pack_click", sku);
+    this.playBuying = sku;
+    const before = this.pts;
+    try {
+      const a = await import("./AndroidApp");
+      const r = await a.playBuy(sku, tag);
+      if (r.status === "canceled") {
+        this.msg = "";
+        return;
+      }
+      if (r.status !== "done") {
+        this.fail(L("Google Play не провёл покупку.", "Google Play did not complete the purchase."));
+        return;
+      }
+      await this.afterPlayClaims(before, r.claims);
+    } finally {
+      this.playBuying = null;
+    }
+  }
+
+  private recoveringPlay = false;
+  private async recoverPlay(): Promise<void> {
+    if (this.recoveringPlay) return;
+    this.recoveringPlay = true;
+    const before = this.pts;
+    try {
+      const a = await import("./AndroidApp");
+      const claims = await a.recoverPlayPurchases();
+      if (claims.some((c) => c.credited)) await this.afterPlayClaims(before, claims);
+    } finally {
+      this.recoveringPlay = false;
+    }
+  }
+
+  private async afterPlayClaims(
+    before: number,
+    claims: { credited: boolean; pts: number; sku: string; pending?: boolean; refused?: string }[],
+  ): Promise<void> {
+    const credited = claims.filter((c) => c.credited);
+    if (credited.length > 0) {
+      this.msg = "";
+      await this.celebrateTopup(
+        before,
+        credited.reduce((n, c) => n + c.pts, 0),
+        credited.reduce((n, c) => n + this.primeDaysOf(c.sku), 0),
+      );
+      return;
+    }
+    if (claims.some((c) => c.pending)) {
+      this.msg = L(
+        "Оплата ждёт подтверждения Google — алмазы придут, когда она пройдёт.",
+        "The payment is pending at Google — diamonds will arrive once it clears.",
+      );
+      return;
+    }
+    const refused = claims.find((c) => c.refused);
+    this.msg = refused
+      ? L(
+          "Google принял оплату, но сервер её ещё не подтвердил — алмазы придут при следующем открытии магазина.",
+          "Google accepted the payment but our server hasn't confirmed it yet — diamonds will arrive next time you open the shop.",
+        )
+      : L("Эта покупка уже была зачислена.", "This purchase was already credited.");
   }
 
   /**
@@ -1891,21 +2272,191 @@ export class ShopPage extends BaseModal {
     }
   }
 
+  /**
+   * terron 06.10: способ оплаты. Список и порядок решает сервер (регион +
+   * рубильник Xsolla), здесь только выбор игрока внутри этого списка.
+   */
+  /** terron 07.10: цена пакета в Xsolla — та, что сервер выставит в счёт. */
+  private static xsollaPriceLabel(p: PtsPack): string {
+    return packPriceLabel(p, { providers: [{ id: "xsolla", title: "" }] } as PayPacks);
+  }
+
+  private currentPayMethod(): string | null {
+    const methods = this.pay?.providers ?? [];
+    if (this.payMethod && methods.some((m) => m.id === this.payMethod)) {
+      return this.payMethod;
+    }
+    return methods[0]?.id ?? null;
+  }
+
+  private static payMethodLabel(m: { id: string; title: string }): string {
+    if (m.id === "pally") return L("Карта РФ / СБП", "Russian card / SBP");
+    if (m.id === "xsolla") return L("Зарубежная карта", "International card");
+    return m.title;
+  }
+
+  private renderPayMethods(
+    methods: { id: string; title: string }[],
+    current: string | null,
+  ): TemplateResult {
+    return html`<div
+      style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:4px 0 12px"
+    >
+      <span class="t-muted" style="font-size:12.5px"
+        >${L("Способ оплаты:", "Payment method:")}</span
+      >
+      ${methods.map(
+        (m) =>
+          html`<button
+            class="t-btn ${m.id === current ? "" : "ghost"}"
+            style="font-size:12.5px;padding:5px 10px"
+            aria-pressed=${m.id === current ? "true" : "false"}
+            @click=${() => {
+              this.payMethod = m.id;
+            }}
+          >
+            ${ShopPage.payMethodLabel(m)}
+          </button>`,
+      )}
+    </div>`;
+  }
+
+  /** Причина отказа в заказе — словами, а не кодом сервера. */
+  static payErrorText(code: string): string {
+    switch (code) {
+      case "not available here":
+        return L(
+          "Здесь оплата недоступна — пополнить можно на terron.io.",
+          "Payments aren't available here — top up on terron.io.",
+        );
+      case "provider not available here":
+        return L(
+          "Этот способ оплаты тебе недоступен — выбери другой.",
+          "This payment method isn't available for you — pick another one.",
+        );
+      case "payments not configured":
+        return L(
+          "Оплата временно недоступна. Загляни чуть позже.",
+          "Payments are temporarily unavailable. Please check back later.",
+        );
+      case "network":
+        return L(
+          "Нет связи с сервером. Проверь интернет и попробуй ещё раз.",
+          "Can't reach the server. Check your connection and try again.",
+        );
+      default:
+        return L(
+          "Платёжная система не ответила. Попробуй ещё раз через минуту.",
+          "The payment system didn't respond. Please try again in a minute.",
+        );
+    }
+  }
+
+  /** Алмазы зачисляются на аккаунт — без входа покупать некуда.
+   *  terron 10.10: форма входа сразу поп-апом (а не окно «войти» → страница
+   *  аккаунта). Пакет запоминаем: вход перезагружает страницу на том же
+   *  адресе, и после него оплата продолжается сама. */
+  private askSignInToPay(sku?: string): void {
+    if (sku) {
+      try {
+        sessionStorage.setItem(
+          PENDING_PAY_KEY,
+          JSON.stringify({ sku, method: this.currentPayMethod(), t: Date.now() }),
+        );
+      } catch {
+        /* хранилище запрещено — просто без продолжения */
+      }
+    }
+    openLoginPopup(
+      L(
+        "Алмазы зачисляются на аккаунт — войди, и покупка продолжится сама. Покупки останутся с тобой на любом устройстве.",
+        "Diamonds go to your account — sign in and the purchase continues. Your purchases stay with you on any device.",
+      ),
+    );
+  }
+
+  /** После входа из поп-апа — продолжить оплату выбранного пакета. */
+  private async resumePendingPayment(): Promise<void> {
+    let raw: string | null = null;
+    try {
+      raw = sessionStorage.getItem(PENDING_PAY_KEY);
+    } catch {
+      return;
+    }
+    if (!raw) return;
+    let p: { sku?: string; method?: string | null; t?: number } | null = null;
+    try {
+      p = JSON.parse(raw);
+    } catch {
+      p = null;
+    }
+    if (!p?.sku || !p.t || Date.now() - p.t > PENDING_PAY_TTL_MS) {
+      try {
+        sessionStorage.removeItem(PENDING_PAY_KEY);
+      } catch {
+        /* */
+      }
+      return;
+    }
+    if (!(await isLoggedIn())) return; // вход ещё не случился — ждём
+    try {
+      sessionStorage.removeItem(PENDING_PAY_KEY);
+    } catch {
+      /* */
+    }
+    if (this.embedded) return;
+    this.openTab("topup");
+    await this.loadPay();
+    if (p.method) this.payMethod = p.method; // currentPayMethod сам проверит, что способ ещё предлагается
+    await this.startPayment(p.sku);
+  }
+
   private async startPayment(sku: string): Promise<void> {
     // Вторая ступень воронки: витрину видели многие, ткнули пакет — единицы.
     reportPayFunnel("pack_click", sku);
     if (this.buying) return;
     this.buying = sku;
     this.requestUpdate();
-    const url = await createPayment(sku);
+    // terron 10.10: гость сперва узнаёт, что алмазы кладутся на АККАУНТ, — а не
+    // абстрактное «не удалось создать заказ» (репорт владельца).
+    if (!(await isLoggedIn())) {
+      this.buying = null;
+      this.requestUpdate();
+      this.askSignInToPay(sku);
+      return;
+    }
+    const res = await createPayment(sku, this.currentPayMethod() ?? undefined);
     this.buying = null;
-    if (!url) {
-      this.msg = L(
-        "Не удалось создать заказ. Попробуй ещё раз.",
-        "Could not create the order. Please try again.",
-      );
+    if ("error" in res) {
+      if (res.error === "unauthorized") {
+        this.requestUpdate();
+        this.askSignInToPay(sku);
+        return;
+      }
+      this.fail(ShopPage.payErrorText(res.error));
       this.requestUpdate();
       return;
+    }
+    const url = res.url;
+    // terron 07.10: в Android-апке (только РФ) Pally — в системном браузере:
+    // карта/СБП/банк-апп там работают, а игра остаётся на месте. Баланс
+    // перечитаем при возврате в апку.
+    if (isAndroidNativeHost()) {
+      const a = await import("./AndroidApp");
+      if (await a.openExternal(url)) {
+        this.msg = L(
+          "Оплата открыта в браузере. Вернись в игру после оплаты — алмазы придут в течение минуты.",
+          "Payment opened in your browser. Come back to the game after paying — diamonds arrive within a minute.",
+        );
+        const back = () => {
+          if (document.visibilityState !== "visible") return;
+          document.removeEventListener("visibilitychange", back);
+          window.setTimeout(() => void this.load(), 3000);
+        };
+        document.addEventListener("visibilitychange", back);
+        this.requestUpdate();
+        return;
+      }
     }
     window.location.href = url;
   }
@@ -1923,16 +2474,23 @@ export class ShopPage extends BaseModal {
     this.requestUpdate();
     // ОСНОВНОЕ (каталог + кошелёк) — показываем как можно раньше, НЕ ждём
     // тяжёлый /me/skins (~сотни КБ inline) и правила, иначе магазин «висит».
-    const [items, ws] = await Promise.all([getCatalog(), getWalletStatus()]);
+    const [items, ws, signedIn] = await Promise.all([
+      getCatalog(),
+      getWalletStatus(),
+      isLoggedIn(),
+    ]);
+    this.signedIn = signedIn;
     this.items = items;
     if (ws.wallet) {
       this.lts = ws.wallet.lts;
       this.pts = ws.wallet.pts;
+      setWallet(ws.wallet); // terron 08.10: та же цифра в шапке сайта
     } else if (ws.signedOut) {
       // Сессии нет — чужой/прошлый баланс на экране оставлять нельзя. При сбое
       // сети (signedOut=false) цифры не трогаем.
       this.lts = 0;
       this.pts = 0;
+      setWallet(null);
     }
     this.loading = false;
     this.requestUpdate();

@@ -9,6 +9,7 @@ import {
 } from "../../Transport";
 import { UIState } from "../../UIState";
 import { renderTroops, translateText } from "../../Utils";
+import { TSM_STYLE } from "../SettingsUi";
 
 @customElement("send-resource-modal")
 export class SendResourceModal extends LitElement {
@@ -244,18 +245,15 @@ export class SendResourceModal extends LitElement {
   private renderHeader() {
     const name = this.target?.name?.() ?? "";
     return html`
-      <div class="mb-3 flex items-center justify-between relative">
-        <h2
-          id="send-title"
-          class="text-lg font-semibold tracking-tight text-zinc-100"
-        >
+      <div class="tsm-head">
+        <h2 id="send-title" class="tsm-title srm-title">
           ${this.heading ?? this.i18n.title(name)}
         </h2>
         <!-- Close button -->
         <button
           type="button"
           @click=${() => this.closeModal()}
-          class="absolute -top-3 -right-3 flex h-7 w-7 items-center justify-center rounded-full bg-zinc-700 text-white shadow-sm hover:bg-red-500 transition-colors focus-visible:ring-2 focus-visible:ring-white/30 focus:outline-hidden"
+          class="tsm-close srm-close"
           aria-label=${this.i18n.closeLabel()}
           title=${this.i18n.closeLabel()}
         >
@@ -269,17 +267,12 @@ export class SendResourceModal extends LitElement {
     const total = this.getTotalNumber();
 
     return html`
-      <div class="mb-4 pb-3 border-b border-zinc-800">
-        <div class="flex items-center gap-2 text-[13px]">
-          <!-- Available -->
-          <span
-            class="inline-flex items-center gap-1 rounded-full bg-indigo-600/15 px-2 py-0.5 ring-1 ring-indigo-400/40 text-indigo-100"
-            title=${this.i18n.availableTooltip()}
-          >
-            <span class="opacity-90">${this.i18n.availableChip()}</span>
-            <span class="font-mono tabular-nums">${this.format(total)}</span>
-          </span>
-        </div>
+      <div class="srm-avail">
+        <!-- Available -->
+        <span class="srm-chip" title=${this.i18n.availableTooltip()}>
+          <span class="srm-chip-lbl">${this.i18n.availableChip()}</span>
+          <span class="srm-chip-val">${this.format(total)}</span>
+        </span>
       </div>
     `;
   }
@@ -289,7 +282,7 @@ export class SendResourceModal extends LitElement {
     const dead = !this.isSenderAlive() || !this.isTargetAlive();
 
     return html`
-      <div class="mb-8 grid grid-cols-5 gap-2">
+      <div class="srm-presets">
         ${this.PRESETS.map((p) => {
           const pct = this.sanitizePercent(p);
           const active = (this.selectedPercent ?? percentNow) === pct;
@@ -297,12 +290,7 @@ export class SendResourceModal extends LitElement {
           return html`
             <button
               ?disabled=${dead}
-              class="rounded-lg px-3 py-2 text-sm ring-1 transition
-                ${dead
-                ? "bg-zinc-800/70 text-zinc-400 ring-zinc-700 cursor-not-allowed"
-                : active
-                  ? "bg-indigo-600 text-white ring-indigo-300/60"
-                  : "bg-zinc-800 text-zinc-200 ring-zinc-700 hover:bg-zinc-700 hover:text-zinc-50"}"
+              class="srm-preset ${active && !dead ? "srm-preset-on" : ""}"
               @click=${() => {
                 if (dead) return;
                 this.selectedPercent = pct;
@@ -344,9 +332,7 @@ export class SendResourceModal extends LitElement {
 
     return html`
       <div class="${sliderOuterMb}">
-        <div
-          class="relative px-1 rounded-lg overflow-visible focus-within:ring-2 focus-within:ring-indigo-500/30"
-        >
+        <div class="srm-slider relative px-1 overflow-visible">
           <input
             type="range"
             min="0"
@@ -369,7 +355,7 @@ export class SendResourceModal extends LitElement {
               percentNow,
               this.format(this.sendAmount),
             )}
-            style="--percent:${percentNow}%; --fill:${fill}; --track: rgba(255,255,255,.28); --thumb-ring: rgb(24 24 27);"
+            style="--percent:${percentNow}%; --fill:${fill}; --track: rgba(43,42,36,.14); --thumb-ring: var(--t-ink);"
           />
 
           <!-- Tooltip -->
@@ -377,9 +363,7 @@ export class SendResourceModal extends LitElement {
             class="pointer-events-none absolute -top-6 -translate-x-1/2 select-none left-(--pos)"
             style="--pos: ${percentNow}%"
           >
-            <div
-              class="rounded-sm bg-[#0f1116] ring-1 ring-zinc-700 text-zinc-100 px-1.5 py-0.5 text-[12px] shadow-sm whitespace-nowrap w-max z-50"
-            >
+            <div class="srm-tip">
               ${percentNow}% • ${this.format(this.sendAmount)}
             </div>
           </div>
@@ -388,7 +372,7 @@ export class SendResourceModal extends LitElement {
           ${capPercent !== null
             ? html`
                 <div
-                  class="pointer-events-none absolute top-1/2 -translate-y-1/2 h-3 w-0.5 bg-amber-400/80 shadow-sm left-(--pos)"
+                  class="srm-cap-mark pointer-events-none absolute top-1/2 -translate-y-1/2 left-(--pos)"
                   style="--pos:${capPercent}%;"
                   title=${this.i18n.capTooltip()}
                 ></div>
@@ -396,11 +380,7 @@ export class SendResourceModal extends LitElement {
                   class="pointer-events-none absolute top-full mt-1.5 -translate-x-1/2 select-none left-(--pos)"
                   style="--pos:${capPercent}%"
                 >
-                  <div
-                    class="rounded-sm bg-[#0f1116] ring-1 ring-amber-400/40 text-amber-200 px-1 py-0.5 text-[11px] shadow-sm whitespace-nowrap"
-                  >
-                    ${this.i18n.cap()}
-                  </div>
+                  <div class="srm-cap-lbl">${this.i18n.cap()}</div>
                 </div>
               `
             : html``}
@@ -412,7 +392,7 @@ export class SendResourceModal extends LitElement {
   private renderCapacityNote(allowed: number) {
     const capped = allowed !== this.sendAmount;
     if (!capped) return html``;
-    return html`<p class="mt-1 text-xs text-amber-300">
+    return html`<p class="srm-warn-note">
       ${this.i18n.capacityNote(this.format(allowed))}
     </p>`;
   }
@@ -425,17 +405,11 @@ export class SendResourceModal extends LitElement {
       keep < Math.floor(total * this.getMinKeepRatio());
 
     return html`
-      <div class="mt-3 text-center text-sm text-zinc-200">
+      <div class="srm-summary">
         ${this.i18n.summarySend()}
-        <span class="font-semibold text-indigo-400 font-mono"
-          >${this.format(allowed)}</span
-        >
+        <span class="srm-num">${this.format(allowed)}</span>
         · ${this.i18n.summaryKeep()}
-        <span
-          class="font-semibold font-mono ${belowMinKeep
-            ? "text-amber-400"
-            : "text-emerald-400"}"
-        >
+        <span class="srm-num ${belowMinKeep ? "srm-num-warn" : "srm-num-ok"}">
           ${this.format(keep)}
         </span>
       </div>
@@ -447,21 +421,15 @@ export class SendResourceModal extends LitElement {
     const dead = !this.isSenderAlive() || !this.isTargetAlive();
     const disabled = total <= 0 || this.clampSend(this.sendAmount) <= 0 || dead;
     return html`
-      <div class="mt-5 flex justify-end gap-2">
+      <div class="srm-actions">
         <button
-          class="h-10 min-w-24 rounded-lg px-3 text-sm font-semibold
-                 text-zinc-100 bg-zinc-800 ring-1 ring-zinc-700
-                 hover:bg-zinc-700 focus:outline-hidden
-                 focus-visible:ring-2 focus-visible:ring-white/20"
+          class="tsm-exit tsm-reset srm-act"
           @click=${() => this.closeModal()}
         >
           ${this.i18n.cancel()}
         </button>
         <button
-          class="h-10 min-w-24 rounded-lg px-3 text-sm font-semibold text-white
-                 bg-indigo-600 enabled:hover:bg-indigo-500
-                 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-indigo-400/50
-                 disabled:cursor-not-allowed disabled:opacity-50"
+          class="tsm-exit tsm-reset srm-act srm-go"
           ?disabled=${disabled}
           @click=${() => this.confirm()}
         >
@@ -473,10 +441,8 @@ export class SendResourceModal extends LitElement {
 
   private renderDeadNote() {
     return html`
-      <div
-        class="mb-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-200 text-sm"
-      >
-        <div class="font-semibold">${this.i18n.targetDeadTitle()}</div>
+      <div class="srm-dead">
+        <div class="srm-dead-title">${this.i18n.targetDeadTitle()}</div>
         <div>${this.i18n.targetDeadNote()}</div>
       </div>
     `;
@@ -485,50 +451,211 @@ export class SendResourceModal extends LitElement {
   private renderSliderStyles() {
     return html`
       <style>
-        .range-x {
+        .srm-root {
+          font-family: var(--t-body);
+        }
+        .srm-root .srm-backdrop {
+          position: absolute;
+          inset: 0;
+          background: rgba(43, 42, 36, 0.35);
+        }
+        .srm-root .tsm-panel.srm-panel {
+          max-width: none;
+          max-height: 90vh;
+          overflow-y: auto;
+        }
+        .srm-root .srm-title {
+          font-size: 16px;
+          line-height: 1.15;
+        }
+        .srm-root .srm-close {
+          font-size: 18px;
+        }
+        .srm-root .srm-inner {
+          padding: 4px 14px 14px;
+          border-top: 1px solid var(--t-line);
+        }
+        .srm-root .srm-avail {
+          margin: 10px 0 14px;
+        }
+        .srm-root .srm-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 4px 8px;
+          border: 1px solid var(--t-ink);
+          background: var(--t-parchment);
+          box-shadow: var(--t-shadow-sm);
+          color: var(--t-ink);
+        }
+        .srm-root .srm-chip-lbl {
+          font: 500 11px/1 var(--t-mono);
+          letter-spacing: 0.08em;
+          text-transform: uppercase;
+          color: var(--t-ink-soft);
+        }
+        .srm-root .srm-chip-val,
+        .srm-root .srm-num {
+          font: 600 13px/1 var(--t-mono);
+          font-variant-numeric: tabular-nums;
+          color: var(--t-ink);
+        }
+        .srm-root .srm-presets {
+          display: grid;
+          grid-template-columns: repeat(5, minmax(0, 1fr));
+          gap: 6px;
+          margin-bottom: 32px;
+        }
+        .srm-root .srm-preset {
+          padding: 8px 4px;
+          font: 500 13px/1 var(--t-display);
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          color: var(--t-ink);
+          background: var(--t-parchment);
+          border: 1px solid var(--t-ink);
+          box-shadow: var(--t-shadow-sm);
+        }
+        .srm-root .srm-preset:hover:not(:disabled) {
+          background: rgba(43, 42, 36, 0.08);
+        }
+        .srm-root .srm-preset.srm-preset-on,
+        .srm-root .srm-preset.srm-preset-on:hover {
+          color: var(--t-parchment);
+          background: var(--t-ink);
+        }
+        .srm-root .srm-preset:disabled {
+          opacity: 0.45;
+          cursor: not-allowed;
+          box-shadow: none;
+        }
+        .srm-root .srm-slider:focus-within {
+          outline: 2px solid var(--t-ink-soft);
+          outline-offset: 4px;
+        }
+        .srm-root .srm-tip {
+          padding: 2px 6px;
+          font: 500 12px/1.2 var(--t-mono);
+          white-space: nowrap;
+          width: max-content;
+          color: var(--t-parchment);
+          background: var(--t-ink);
+          box-shadow: var(--t-shadow-sm);
+        }
+        .srm-root .srm-cap-mark {
+          height: 12px;
+          width: 2px;
+          background: #b06d00;
+        }
+        .srm-root .srm-cap-lbl {
+          padding: 2px 4px;
+          font: 500 11px/1.2 var(--t-mono);
+          white-space: nowrap;
+          color: #8a5400;
+          background: var(--t-parchment);
+          border: 1px solid #b06d00;
+        }
+        .srm-root .srm-warn-note {
+          margin-top: 4px;
+          font: 400 12px/1.35 var(--t-body);
+          color: #8a5400;
+        }
+        .srm-root .srm-summary {
+          margin-top: 12px;
+          text-align: center;
+          font: 400 14px/1.4 var(--t-body);
+          color: var(--t-ink);
+        }
+        .srm-root .srm-num-ok {
+          color: var(--t-green);
+        }
+        .srm-root .srm-num-warn {
+          color: #8a5400;
+        }
+        .srm-root .srm-actions {
+          margin-top: 18px;
+          display: flex;
+          justify-content: flex-end;
+          gap: 8px;
+        }
+        .srm-root .tsm-exit.srm-act {
+          margin: 0;
+          min-width: 96px;
+          padding: 10px 14px;
+        }
+        .srm-root .tsm-exit.srm-go {
+          color: var(--t-parchment);
+          background: var(--t-ink);
+        }
+        .srm-root .tsm-exit.srm-go:disabled,
+        .srm-root .tsm-exit.srm-go:disabled:hover {
+          opacity: 0.45;
+          cursor: not-allowed;
+          color: var(--t-parchment);
+          background: var(--t-ink);
+        }
+        .srm-root .srm-dead {
+          margin-bottom: 10px;
+          padding: 8px 12px;
+          font: 400 13px/1.35 var(--t-body);
+          color: var(--t-ink);
+          background: rgba(176, 109, 0, 0.1);
+          border: 1px solid #b06d00;
+        }
+        .srm-root .srm-dead-title {
+          font: 600 13px/1.2 var(--t-display);
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          color: #8a5400;
+        }
+        .srm-root .range-x {
           -webkit-appearance: none;
           appearance: none;
           height: 8px;
           outline: none;
           background: transparent;
         }
-        .range-x::-webkit-slider-runnable-track {
+        .srm-root .range-x::-webkit-slider-runnable-track {
           height: 8px;
-          border-radius: 9999px;
+          border-radius: 0;
+          border: 1px solid var(--t-ink-soft);
           background: linear-gradient(
             90deg,
             var(--fill) 0,
             var(--fill) var(--percent),
-            /* allowed (clamped) fill */ rgba(255, 255, 255, 0.22)
-              var(--percent),
-            rgba(255, 255, 255, 0.22) 100%
+            /* allowed (clamped) fill */ var(--track) var(--percent),
+            var(--track) 100%
           );
         }
-        .range-x::-webkit-slider-thumb {
+        .srm-root .range-x::-webkit-slider-thumb {
           -webkit-appearance: none;
           height: 18px;
           width: 18px;
-          border-radius: 9999px;
+          border-radius: 0;
           background: var(--fill);
-          border: 3px solid var(--thumb-ring);
-          margin-top: -5px;
+          border: 2px solid var(--thumb-ring);
+          margin-top: -6px;
         }
-        .range-x::-moz-range-track {
+        .srm-root .range-x::-moz-range-track {
           height: 8px;
-          border-radius: 9999px;
-          background: rgba(255, 255, 255, 0.22);
+          border-radius: 0;
+          border: 1px solid var(--t-ink-soft);
+          background: var(--track);
         }
-        .range-x::-moz-range-progress {
+        .srm-root .range-x::-moz-range-progress {
           height: 8px;
-          border-radius: 9999px;
+          border-radius: 0;
           background: var(--fill);
         }
-        .range-x::-moz-range-thumb {
-          height: 18px;
-          width: 18px;
-          border-radius: 9999px;
+        .srm-root .range-x::-moz-range-thumb {
+          height: 16px;
+          width: 16px;
+          border-radius: 0;
           background: var(--fill);
-          border: 3px solid var(--thumb-ring);
+          border: 2px solid var(--thumb-ring);
+        }
+        .srm-root .range-x:disabled {
+          opacity: 0.5;
         }
       </style>
     `;
@@ -541,11 +668,11 @@ export class SendResourceModal extends LitElement {
     const allowed = this.limitAmount(this.sendAmount);
 
     return html`
-      <div class="absolute inset-0 z-1100 flex items-center justify-center p-4">
-        <div
-          class="absolute inset-0 bg-black/60 rounded-2xl"
-          @click=${() => this.closeModal()}
-        ></div>
+      ${TSM_STYLE}
+      <div
+        class="tsm-root srm-root absolute inset-0 z-1100 flex items-center justify-center p-4"
+      >
+        <div class="srm-backdrop" @click=${() => this.closeModal()}></div>
 
         <div
           role="dialog"
@@ -556,16 +683,19 @@ export class SendResourceModal extends LitElement {
           @keydown=${this.handleKeydown}
         >
           <div
-            class="rounded-2xl bg-zinc-900 p-5 shadow-2xl ring-1 ring-zinc-800 max-h-[90vh] text-zinc-200"
+            class="tsm-panel srm-panel"
             @click=${(e: MouseEvent) => e.stopPropagation()}
           >
-            ${this.renderHeader()} ${this.renderAvailable()}
-            ${!this.isTargetAlive() ? this.renderDeadNote() : html``}
-            ${this.renderPresets(percent)} ${this.renderSlider(percent)}
-            ${this.mode === "troops"
-              ? this.renderCapacityNote(allowed)
-              : html``}
-            ${this.renderSummary(allowed)} ${this.renderActions()}
+            ${this.renderHeader()}
+            <div class="srm-inner">
+              ${this.renderAvailable()}
+              ${!this.isTargetAlive() ? this.renderDeadNote() : html``}
+              ${this.renderPresets(percent)} ${this.renderSlider(percent)}
+              ${this.mode === "troops"
+                ? this.renderCapacityNote(allowed)
+                : html``}
+              ${this.renderSummary(allowed)} ${this.renderActions()}
+            </div>
             ${this.renderSliderStyles()}
           </div>
         </div>

@@ -23,6 +23,7 @@ export interface FrameUploadTarget {
     trailState: Uint8Array,
     dirtyRowMin: number,
     dirtyRowMax: number,
+    dirtyRows?: Uint8Array | null,
   ): void;
   uploadFalloutOwners(
     falloutOwnerState: Uint16Array,
@@ -32,7 +33,7 @@ export interface FrameUploadTarget {
   ): void;
   applyFullTiles(tileState: Uint16Array, trailState: Uint8Array): void;
   applyDelta(changedTiles: TilePair[], trailState: Uint8Array): void;
-  uploadRailroadState(data: Uint8Array): void;
+  uploadRailroadState(data: Uint8Array, dirtyRows?: Uint8Array | null): void;
   applyRailroadDust(tileRefs: number[]): void;
   updateUnits(
     units: ReadonlyMap<number, UnitState>,
@@ -60,6 +61,12 @@ export interface UploadOptions {
   snap?: boolean;
   /** Skip tile upload — caller already handled tiles (e.g. seek with bloom reset). */
   skipTileUpload?: boolean;
+  /**
+   * terron 15.10: замер под-шагов. Боевая телеметрия (perf_summary.wi) почти
+   * всегда называла худшим шагом приёма хода целый «upload» — на Android
+   * медиана 59 мс, у 10 % — 275 мс, — но не говорила, что внутри.
+   */
+  lap?: (step: string) => void;
 }
 
 /**
@@ -77,6 +84,7 @@ export function uploadFrameData(
 ): void {
   const snap = opts?.snap ?? false;
   const skipTileUpload = opts?.skipTileUpload ?? false;
+  const lap = opts?.lap;
 
   // --- Tiles + Trails ---
   // Live mode: changedTiles[] means "only these tiles changed" (empty = nothing changed, skip upload).
@@ -94,6 +102,7 @@ export function uploadFrameData(
           frame.trailState,
           frame.trailDirtyRowMin,
           frame.trailDirtyRowMax,
+          frame.trailDirtyRows,
         );
       }
     } else if (frame.tileMode === "live") {
@@ -104,6 +113,8 @@ export function uploadFrameData(
       view.applyDelta(frame.changedTiles, frame.trailState);
     }
   }
+
+  lap?.("upload:tiles");
 
   // --- Fallout owners (terron: скины пепла) ---
   // Вне skipTileUpload-гейта нарочно: буфер аккумулирующий (не дельта тика),
@@ -117,19 +128,25 @@ export function uploadFrameData(
     );
   }
 
+  lap?.("upload:fallout");
+
   // --- Railroads ---
   if (frame.railroadDirty) {
-    view.uploadRailroadState(frame.railroadState);
+    view.uploadRailroadState(frame.railroadState, frame.railroadDirtyRows);
     if (frame.revealedRailTiles.length > 0) {
       view.applyRailroadDust(frame.revealedRailTiles);
     }
   }
 
+  lap?.("upload:rails");
+
   // --- Units + structures ---
   view.updateUnits(frame.units, frame.tick, frame.changedUnitIds);
+  lap?.("upload:units");
   if (frame.structuresDirty) {
     view.updateStructures(frame.units);
   }
+  lap?.("upload:structures");
 
   // --- Ephemeral effects ---
   if (frame.events.deadUnits.length > 0) {
@@ -142,12 +159,17 @@ export function uploadFrameData(
     view.applyBonusEvents(frame.events.bonusEvents);
   }
 
+  lap?.("upload:fx");
+
   // --- Attack rings + nuke telegraphs ---
   view.updateAttackRings(frame.attackRings);
   view.updateNukeTelegraphs(frame.nukeTelegraphs);
 
+  lap?.("upload:rings");
+
   // --- Names + player status ---
   view.updateNames(frame.names, frame.players, snap, frame.playerStatus);
+  lap?.("upload:names");
 
   // --- Relations + alliance clusters ---
   // terron ПЕРФ (Р10.1): только при реальной смене союзов/эмбарго/команд —
@@ -157,4 +179,5 @@ export function uploadFrameData(
     view.updateRelations(frame.relationMatrix, frame.relationSize);
     view.setSAMAllianceClusters(frame.allianceClusters);
   }
+  lap?.("upload:relations");
 }

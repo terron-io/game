@@ -13,6 +13,6 @@ in vec2 vUV;
 out vec4 fragColor;
 
 void main() {
-  uint tb = texture(uTerrain, vUV).r;
+  uint tb = texelFetch(uTerrain, mapTx(uvTile(vUV)), 0).r; // terron 14.10: раскладка карты (MapLayout.ts)
   fragColor = texelFetch(uTerrainLut, ivec2(int(tb), 0), 0);
 }

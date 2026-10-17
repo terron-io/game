@@ -35,9 +35,15 @@ import { coin } from "../../components/ui/coin";
 import { statIcon } from "../../components/ui/statIcons";
 import { Controller } from "../../Controller";
 import { crazyGamesSDK } from "../../CrazyGamesSDK";
+import {
+  type GuestProgress,
+  loadGuestProgress,
+  shouldNudgeGuest,
+} from "../../GuestProgress";
 import { localizeAIName } from "../../LocalizeNames";
 import { rewardedAvailable, showRewarded } from "../../PlatformAds";
 import { Host } from "../../PlatformHost";
+import { isSkinDemoActive } from "../../SkinDemoState";
 import { softHome } from "../../SoftNavigate";
 import { isMuted, setMutedByUser } from "../../sound/AudioBus";
 import {
@@ -52,6 +58,10 @@ import {
   shouldShowTutorialEntry,
   tutorialButton,
 } from "../../Tutorial";
+import { refreshWallet } from "../../WalletStore";
+import { uiIcon } from "../../components/ui/UiIcon";
+import { TSM_STYLE } from "../SettingsUi";
+import { ShowSettingsModalEvent } from "./SettingsModal";
 
 // terron: кровавый алмаз (ПТС) — награда за победу в золотом матче.
 const bloodDiamondIcon = assetUrl("images/BloodDiamondIcon.svg");
@@ -217,6 +227,22 @@ export class WinModal extends LitElement implements Controller {
   @state()
   private _loggedIn: boolean | null = null;
 
+  // terron 08.10: ГОСТЬ С НАИГРАННЫМ ПРОГРЕССОМ — сколько матчей у него живёт
+  // только в этом браузере (GuestProgress.ts). null — не гость / не узнали.
+  @state()
+  private guest: GuestProgress | null = null;
+
+  private async loadGuestNudge(gameId: string): Promise<void> {
+    if (Host.isPlatform()) return;
+    this.guest = await loadGuestProgress(true);
+    // Этот матч ложится в архив через секунду-другую после конца — перечитаем
+    // один раз, чтобы он попал в счётчик.
+    await new Promise((res) => setTimeout(res, 4000));
+    if (!this.isVisible || this.rewardLoadedFor !== gameId) return;
+    const p = await loadGuestProgress(true);
+    if (p) this.guest = p;
+  }
+
   private async checkLoginForGoldenPrize(): Promise<void> {
     if (!this.isWin || !this.isGoldenMatch()) return;
     try {
@@ -257,6 +283,7 @@ export class WinModal extends LitElement implements Controller {
           reportHealth("reward_no_session", gameId, { hadSession: true }),
         );
       }
+      void this.loadGuestNudge(gameId);
       return;
     }
     // ⚠️ Награда появляется в API только на АРХИВЕ матча. Победителю это секунды,
@@ -278,7 +305,10 @@ export class WinModal extends LitElement implements Controller {
       if (r) {
         this.reward = r;
         this.requestUpdate();
-        if (r.lts > 0 || r.pts > 0) return;
+        if (r.lts > 0 || r.pts > 0) {
+          void refreshWallet(); // terron 08.10: та же цифра в шапке сайта
+          return;
+        }
         // Оба суточных потолка выбраны → ответ ОКОНЧАТЕЛЬНЫЙ: начислять больше
         // нечего ни в одной валюте, дальнейший опрос не изменит ничего.
         if (
@@ -358,6 +388,40 @@ export class WinModal extends LitElement implements Controller {
    * начислили. Кнопка «×2» рисуется, только если сервер разрешил удвоение
    * (`canDouble`) и площадка реально может показать rewarded.
    */
+  /**
+   * terron 08.10: «ПРОГРЕСС НЕ СОХРАНЁН» — гостю, наигравшему GUEST_NUDGE_MIN_GAMES+
+   * матчей. Обещание честное: при входе матчи этого браузера переезжают в
+   * аккаунт, и ачивки за них выдаются сразу (platform-api guestProgress.ts).
+   */
+  private renderGuestNudge() {
+    const g = this.guest;
+    if (this._loggedIn === true || !shouldNudgeGuest(g)) return null;
+    return html`<div class="guest-nudge">
+      <div class="guest-nudge-title">
+        ${L("Прогресс не сохранён", "Your progress isn't saved")}
+      </div>
+      <div class="guest-nudge-text">
+        ${L(
+          `Матчей сыграно: ${g!.games}, побед: ${g!.wins}. Пока ты гость, они живут только в этом браузере.`,
+          `Matches played: ${g!.games}, wins: ${g!.wins}. As a guest they live only in this browser.`,
+        )}
+        ${L(
+          "Войди — матчи перенесутся в аккаунт, за них сразу откроются ачивки с наградами, появятся рейтинг и магазин скинов.",
+          "Sign in — the matches move to your account, achievements with rewards unlock right away, and you get the rating and the skin store.",
+        )}
+      </div>
+      <button class="guest-nudge-btn" @click=${() => this.goTo("/account")}>
+        ${L("Сохранить прогресс", "Save progress")}
+      </button>
+    </div>`;
+  }
+
+  /** Уйти из матча на страницу сайта (вне площадки — обычная навигация). */
+  private goTo(path: string): void {
+    this.hide();
+    window.location.href = path;
+  }
+
   private renderMatchReward() {
     const r = this.reward;
     // Цифры ТОЛЬКО с сервера: считать награду на клиенте нельзя. Ждать конца
@@ -534,227 +598,327 @@ export class WinModal extends LitElement implements Controller {
       : translateText("win_modal.to_home");
 
     return html`
+      ${TSM_STYLE}
       <style>
-        .pause-ov {
-          position: fixed;
-          inset: 0;
+        /* terron 16.10: меню по ESC и экран итогов — в виде главной сайта
+           (лист --t-sheet, чернила, квадрат, жёсткая тень, Oswald), как окна
+           настроек (SettingsUi.ts). Всё скоупим под .wm-root. */
+        .tsm-overlay.tsm-root.wm-root {
           z-index: 10010;
+          backdrop-filter: blur(2px);
+        }
+        .wm-root .tsm-panel {
+          max-width: 440px;
+          max-height: 90vh;
+        }
+        .wm-root .wm-head {
+          display: grid;
+          grid-template-columns: 32px 1fr 32px;
+          align-items: start;
+          padding: 12px 10px 4px;
+        }
+        .wm-root .wm-head-mid {
+          text-align: center;
+          min-width: 0;
+        }
+        .wm-root .wm-title {
+          display: block;
+          margin: 4px 0 0;
+          font: 600 22px/1.1 var(--t-display);
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          color: var(--t-ink);
+          overflow-wrap: anywhere;
+        }
+        .wm-root .wm-body {
+          padding: 4px 16px 16px;
+          text-align: center;
+        }
+        /* terron 16.10 (владелец: «не по линии»): у <difficulty-display>
+           своя высота 40 px и отступ сверху — черепа вылезали над строкой. */
+        .wm-root .pause-map difficulty-display > div {
+          height: auto;
+          margin-top: 0;
+          gap: 3px;
+        }
+        .wm-root .pause-map difficulty-display svg,
+        .wm-root .pause-map difficulty-display > div > * {
+          width: 14px;
+          height: 14px;
+          display: block;
+        }
+        .wm-root .wm-gear {
+          width: 32px;
+          height: 32px;
           display: flex;
           align-items: center;
           justify-content: center;
-          background: rgba(2, 4, 12, 0.55);
-          backdrop-filter: blur(3px);
+          color: var(--t-ink-soft);
         }
-        .pause-card {
-          width: min(92vw, 440px);
-          font-family: "Golos Text", system-ui, sans-serif;
-          color: #fff;
-          background: rgba(17, 24, 39, 0.96);
-          border: 1px solid rgba(212, 175, 55, 0.4);
-          border-radius: 14px;
-          box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
-          padding: 22px 22px 18px;
-          text-align: center;
+        .wm-root .wm-gear:hover {
+          color: var(--t-ink);
         }
-        .pause-card h2 {
-          margin: 0;
-          font-size: 24px;
-          font-weight: 800;
-          letter-spacing: 0.01em;
-        }
-        .pause-map {
-          margin-top: 4px;
-          font-size: 13px;
-          color: #d4af37;
+        .wm-root .pause-map {
+          margin-top: 6px;
+          font: 500 12px/1.3 var(--t-mono);
+          color: var(--t-ink-soft);
           text-transform: uppercase;
-          letter-spacing: 0.12em;
+          letter-spacing: 0.08em;
+          flex-wrap: wrap;
         }
-        .pause-stats {
+        .wm-root .hdr-sep {
+          opacity: 0.5;
+        }
+        .wm-root .hdr-time {
+          color: var(--t-ink);
+          font-variant-numeric: tabular-nums;
+        }
+        .wm-root .hdr-time.wm-rank {
+          color: #8a5a00;
+          font-weight: 600;
+        }
+        /* плашка золотого / алмазного матча */
+        .wm-root .wm-event {
+          margin: 10px 0 2px;
+          padding: 8px 10px;
+          font: 600 14px/1.35 var(--t-body);
+          border: 1px solid;
+          box-shadow: var(--t-shadow-sm);
+        }
+        .wm-root .wm-event-gold {
+          border-color: #9a7300;
+          background: #f6e7b4;
+          color: #5a4300;
+        }
+        .wm-root .wm-event-diamond {
+          border-color: #2f7fae;
+          background: #dceef8;
+          color: #12405e;
+        }
+        .wm-root .wm-event-sub {
+          margin-top: 6px;
+          font: 600 12.5px/1.35 var(--t-body);
+          color: inherit;
+          opacity: 0.85;
+        }
+        .wm-root .wm-event-sub a {
+          color: inherit;
+          text-decoration: underline;
+          text-underline-offset: 3px;
+        }
+        .wm-root .pause-stats {
           display: flex;
-          gap: 10px;
-          margin: 18px 0;
+          gap: 8px;
+          margin: 16px 0;
         }
-        .pause-stat {
+        .wm-root .pause-stat {
           flex: 1;
-          background: rgba(255, 255, 255, 0.06);
-          border: 1px solid rgba(255, 255, 255, 0.1);
-          border-radius: 10px;
-          padding: 12px 8px;
+          min-width: 0;
+          background: var(--t-parchment);
+          border: 1px solid var(--t-ink);
+          box-shadow: var(--t-shadow-sm);
+          padding: 11px 6px 9px;
         }
-        .pause-stat .v {
-          font-size: 20px;
-          font-weight: 800;
-          line-height: 1;
+        .wm-root .pause-stat .v {
+          font: 600 20px/1 var(--t-display);
+          color: var(--t-ink);
+          font-variant-numeric: tabular-nums;
         }
-        .pause-stat .l {
-          font-size: 11px;
-          opacity: 0.6;
+        .wm-root .pause-stat .l {
+          margin-top: 7px;
+          font: 500 11px/1.2 var(--t-mono);
+          color: var(--t-ink-soft);
           text-transform: uppercase;
           letter-spacing: 0.06em;
-          margin-top: 6px;
         }
-        /* подпись под позицией — обычным текстом, не капсом (это «45K тайлов») */
-        .pause-stat .l.sub {
+        .wm-root .pause-stat .l.sub {
           text-transform: none;
           letter-spacing: 0;
-          font-size: 11.5px;
+        }
+        /* белые игровые иконки (войска) — в чернила на светлом листе */
+        .wm-root .pause-stat .l img {
+          filter: brightness(0) opacity(0.78) !important;
+        }
+        .wm-root .pause-stat .l img[src*="GoldCoin"] {
+          filter: none !important;
+        }
+        /* гость, наигравший прогресс, — «сохрани его» (renderGuestNudge) */
+        .wm-root .guest-nudge {
+          margin: 0 0 14px;
+          padding: 12px 14px;
+          border: 1px solid var(--t-ink);
+          background: #f6e7b4;
+          box-shadow: var(--t-shadow-sm);
+          text-align: left;
+        }
+        .wm-root .guest-nudge-title {
+          font: 600 15px/1.2 var(--t-display);
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          color: var(--t-ink);
+          margin-bottom: 5px;
+        }
+        .wm-root .guest-nudge-text {
+          font: 400 13px/1.4 var(--t-body);
+          color: var(--t-ink);
+        }
+        .wm-root .guest-nudge-btn {
+          margin-top: 10px;
+          width: 100%;
+          padding: 10px 12px;
+          border: 1px solid var(--t-ink);
+          background: var(--t-ink);
+          color: var(--t-parchment);
+          font: 500 13px/1 var(--t-display);
+          letter-spacing: 0.05em;
+          text-transform: uppercase;
+          box-shadow: var(--t-shadow-sm);
+          cursor: pointer;
+        }
+        .wm-root .guest-nudge-btn:hover {
+          background: var(--t-parchment);
+          color: var(--t-ink);
         }
         /* Награда: сумма крупно по центру, кнопка ×2 узкой колонкой справа. */
-        .reward-row {
+        .wm-root .reward-row {
           display: grid;
           grid-template-columns: 1fr auto;
           gap: 8px;
           margin: 0 0 14px;
         }
-        .reward-tile {
-          background: rgba(212, 175, 55, 0.13);
-          border: 1px solid rgba(212, 175, 55, 0.34);
-          border-radius: 10px;
+        .wm-root .reward-tile {
+          background: #f6e7b4;
+          border: 1px solid var(--t-ink);
+          box-shadow: var(--t-shadow-sm);
           padding: 12px 8px;
           text-align: center;
         }
-        .reward-sum {
+        .wm-root .reward-sum {
           display: flex;
           align-items: center;
           justify-content: center;
           gap: 8px;
-          font-size: 26px;
-          font-weight: 800;
-          line-height: 1;
-          color: #f7dd8a;
+          font: 600 26px/1 var(--t-display);
+          color: var(--t-ink);
           font-variant-numeric: tabular-nums;
         }
-        .reward-lbl {
-          font-size: 11px;
-          opacity: 0.65;
+        .wm-root .reward-lbl {
+          margin-top: 7px;
+          font: 500 11px/1.3 var(--t-mono);
+          color: var(--t-ink-soft);
           text-transform: uppercase;
           letter-spacing: 0.08em;
-          margin-top: 7px;
         }
-        .reward-x2 {
+        .wm-root .reward-x2 {
           display: flex;
           align-items: center;
           justify-content: center;
           gap: 5px;
           min-width: 76px;
           padding: 0 14px;
-          border: 0;
-          border-radius: 10px;
-          background: #d4af37;
-          color: #241f10;
-          font-weight: 800;
-          font-size: 16px;
+          border: 1px solid var(--t-ink);
+          background: #e3b93a;
+          color: var(--t-ink);
+          font: 600 16px/1 var(--t-display);
+          box-shadow: var(--t-shadow-sm);
           cursor: pointer;
         }
-        .reward-x2:disabled {
+        .wm-root .reward-x2:hover:not(:disabled) {
+          background: #efcb5c;
+        }
+        .wm-root .reward-x2:disabled {
           opacity: 0.6;
           cursor: default;
         }
-        .hdr-sep {
-          opacity: 0.5;
-        }
-        .hdr-time {
-          color: #e9e7df;
-          font-variant-numeric: tabular-nums;
-        }
-        .pause-vol {
+        /* звук — только в меню по ESC */
+        .wm-root .pause-vol {
           display: flex;
           flex-direction: column;
-          gap: 8px;
-          margin: 0 0 16px;
+          gap: 6px;
+          margin: 0 0 14px;
+          padding: 8px 10px;
+          border: 1px solid var(--t-line);
+          background: var(--t-parchment);
         }
-        .pause-vol-row {
+        .wm-root .pause-vol[hidden] {
+          display: none;
+        }
+        .wm-root .pause-vol-row {
           display: flex;
           align-items: center;
           gap: 10px;
         }
-        .pause-vol-ic {
-          width: 20px;
+        .wm-root .pause-vol-ic {
+          width: 22px;
           text-align: center;
-          font-size: 15px;
+          color: var(--t-ink);
         }
-        .pause-vol-row input[type="range"] {
+        .wm-root .pause-vol-row input[type="range"] {
           flex: 1;
-          accent-color: #d4af37;
+          accent-color: var(--t-ink);
           cursor: pointer;
         }
-        .pause-vol-val {
-          width: 38px;
+        .wm-root .pause-vol-val {
+          width: 40px;
           text-align: right;
-          font-size: 12px;
-          opacity: 0.7;
+          font: 500 12px/1 var(--t-mono);
+          color: var(--t-ink-soft);
         }
-        .pause-btns {
+        /* оффер обучения на экране смерти */
+        .wm-root .wm-tut {
+          margin: 0 0 14px;
+          padding: 12px;
+          border: 1px solid var(--t-line);
+          background: var(--t-parchment);
+        }
+        .wm-root .wm-tut p {
+          margin: 0 0 8px;
+          font: 500 14px/1.35 var(--t-body);
+          color: var(--t-ink);
+        }
+        .wm-root .pause-btns {
           display: flex;
           gap: 10px;
         }
-        .pause-btn {
+        .wm-root .pause-btns .tsm-exit {
           flex: 1;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          gap: 8px;
-          padding: 13px 10px;
-          border-radius: 10px;
-          font-family: "Golos Text", system-ui, sans-serif;
-          font-size: 15px;
-          font-weight: 700;
-          cursor: pointer;
-          border: 1px solid transparent;
-          transition:
-            transform 0.05s ease,
-            filter 0.15s ease;
+          min-width: 0;
+          margin: 0;
+          padding: 12px 8px;
         }
-        .pause-btn:active {
-          transform: translateY(1px);
+        .wm-root .pause-btns .tsm-exit:active {
+          transform: translate(1px, 1px);
+          box-shadow: none;
         }
-        .pause-btn.secondary {
-          background: rgba(255, 255, 255, 0.1);
-          color: #fff;
-          border-color: rgba(255, 255, 255, 0.18);
-        }
-        .pause-btn.secondary:hover {
-          filter: brightness(1.25);
-        }
-        .pause-btn.home {
-          background: #2b2a24;
-          color: #f2efe5;
-          border-color: #d4af37;
-        }
-        .pause-btn.home:hover {
-          filter: brightness(1.3);
-        }
-        .pause-wait {
-          opacity: 0.5;
-          font-size: 13px;
+        .wm-root .pause-wait {
           padding: 6px 0 2px;
+          font: 500 13px/1 var(--t-mono);
+          color: var(--t-ink-soft);
         }
 
-        /* ─── terron: ПОБЕДА — «казино»-празднование ─── */
-        .pause-ov.win {
+        /* ─── terron: ПОБЕДА — «казино»-празднование (в цветах листа) ─── */
+        .tsm-overlay.tsm-root.wm-root.win {
           background:
             radial-gradient(
               circle at 50% 38%,
-              rgba(212, 175, 55, 0.28),
-              rgba(2, 4, 12, 0.72) 60%
+              rgba(227, 185, 58, 0.35),
+              rgba(43, 42, 36, 0.6) 60%
             ),
-            rgba(2, 4, 12, 0.72);
+            rgba(43, 42, 36, 0.6);
           animation: winFlash 0.5s ease-out;
         }
         @keyframes winFlash {
           0% {
-            background-color: rgba(212, 175, 55, 0.5);
+            background-color: rgba(227, 185, 58, 0.5);
           }
           100% {
           }
         }
-        .pause-card.win {
+        .wm-root .tsm-panel.win {
           border: 2px solid transparent;
-          border-radius: 16px;
           background:
-            linear-gradient(rgba(20, 16, 6, 0.97), rgba(20, 16, 6, 0.97))
-              padding-box,
-            linear-gradient(120deg, #d4af37, #fff4c2, #d4af37, #a67c00, #d4af37)
+            linear-gradient(var(--t-sheet), var(--t-sheet)) padding-box,
+            linear-gradient(120deg, #b8860b, #f5d77a, #b8860b, #7a5a00, #b8860b)
               border-box;
           background-size:
             100% 100%,
@@ -763,8 +927,8 @@ export class WinModal extends LitElement implements Controller {
             winPop 0.5s cubic-bezier(0.2, 1.4, 0.4, 1),
             winBorder 4s linear infinite;
           box-shadow:
-            0 24px 70px rgba(0, 0, 0, 0.7),
-            0 0 60px rgba(212, 175, 55, 0.35);
+            var(--t-shadow),
+            0 0 50px rgba(227, 185, 58, 0.45);
         }
         @keyframes winPop {
           0% {
@@ -788,12 +952,11 @@ export class WinModal extends LitElement implements Controller {
               300% 50%;
           }
         }
-        .win-crown {
-          font-size: 44px;
+        .wm-root .win-crown {
+          font-size: 42px;
           line-height: 1;
-          margin-bottom: 2px;
           display: inline-block;
-          filter: drop-shadow(0 4px 12px rgba(212, 175, 55, 0.6));
+          filter: drop-shadow(0 3px 6px rgba(122, 90, 0, 0.45));
           animation: crownBounce 1.6s ease-in-out infinite;
         }
         @keyframes crownBounce {
@@ -805,54 +968,48 @@ export class WinModal extends LitElement implements Controller {
             transform: translateY(-7px) rotate(6deg);
           }
         }
-        .pause-card.win h2 {
-          font-size: 40px;
-          font-weight: 900;
-          letter-spacing: 0.04em;
-          text-transform: uppercase;
+        .wm-root .tsm-panel.win .wm-title {
+          font-size: 38px;
+          font-weight: 700;
+          letter-spacing: 0.05em;
           background: linear-gradient(
             180deg,
-            #fff6cf 0%,
-            #f5cf4e 45%,
-            #c8901a 100%
+            #c8901a 0%,
+            #8a5a00 55%,
+            #5a3c00 100%
           );
           -webkit-background-clip: text;
           background-clip: text;
           -webkit-text-fill-color: transparent;
-          filter: drop-shadow(0 2px 10px rgba(212, 175, 55, 0.55));
           animation: winTitle 1.8s ease-in-out infinite;
         }
         @keyframes winTitle {
           0%,
           100% {
             transform: scale(1);
-            filter: drop-shadow(0 2px 10px rgba(212, 175, 55, 0.55));
           }
           50% {
-            transform: scale(1.06);
-            filter: drop-shadow(0 2px 22px rgba(255, 220, 90, 0.95));
+            transform: scale(1.05);
           }
         }
-        .pause-card.win .pause-stat {
-          background: rgba(212, 175, 55, 0.1);
-          border-color: rgba(212, 175, 55, 0.4);
+        .wm-root .tsm-panel.win .pause-stat {
+          background: #f6e7b4;
           animation: winPop 0.6s cubic-bezier(0.2, 1.4, 0.4, 1) both;
         }
-        .pause-card.win .pause-stat:nth-child(1) {
+        .wm-root .tsm-panel.win .pause-stat:nth-child(1) {
           animation-delay: 0.15s;
         }
-        .pause-card.win .pause-stat:nth-child(2) {
+        .wm-root .tsm-panel.win .pause-stat:nth-child(2) {
           animation-delay: 0.3s;
         }
-        .pause-card.win .pause-stat:nth-child(3) {
+        .wm-root .tsm-panel.win .pause-stat:nth-child(3) {
           animation-delay: 0.45s;
         }
-        .pause-card.win .pause-stat .v {
-          color: #ffe08a;
-          text-shadow: 0 0 14px rgba(255, 210, 90, 0.5);
+        .wm-root .tsm-panel.win .pause-stat .v {
+          color: #6b4700;
         }
         /* лучи из-за карточки */
-        .win-rays {
+        .wm-root .win-rays {
           position: absolute;
           inset: 0;
           margin: auto;
@@ -861,7 +1018,7 @@ export class WinModal extends LitElement implements Controller {
           pointer-events: none;
           background: repeating-conic-gradient(
             from 0deg,
-            rgba(212, 175, 55, 0.13) 0deg 8deg,
+            rgba(245, 215, 122, 0.16) 0deg 8deg,
             transparent 8deg 20deg
           );
           animation: raySpin 22s linear infinite;
@@ -887,7 +1044,6 @@ export class WinModal extends LitElement implements Controller {
           width: 9px;
           height: 14px;
           opacity: 0.95;
-          border-radius: 1px;
           animation: confFall linear infinite;
         }
         @keyframes confFall {
@@ -903,229 +1059,276 @@ export class WinModal extends LitElement implements Controller {
       </style>
       ${this.isWin ? this.renderConfetti() : null}
       <div
-        class="pause-ov ${this.isWin ? "win" : ""}"
+        class="pause-ov tsm-overlay tsm-root wm-root ${this.isWin ? "win" : ""}"
         @click=${this.onOverlayClick}
       >
-        <div class="pause-card ${this.isWin ? "win" : ""}">
+        <div class="pause-card tsm-panel ${this.isWin ? "win" : ""}">
           ${this.isWin ? html`<div class="win-rays"></div>` : null}
-          ${this.isWin ? html`<div class="win-crown">🏆</div>` : null}
-          <h2>${this._title || ""}</h2>
-          ${mapName
-            ? html`<div
-                class="pause-map"
-                style="display:flex;align-items:center;justify-content:center;gap:8px"
-              >
-                <span>${mapName}</span>
-                ${difficultyKey
-                  ? html`<span class="hdr-sep">·</span
-                      ><span
-                        style="display:inline-flex;align-items:center;gap:2px"
-                        ><difficulty-display
-                          .difficultyKey=${difficultyKey}
-                        ></difficulty-display
-                      ></span>`
-                  : null}
-                <!-- terron 30.07: время матча переехало СЮДА из отдельной
+          <div class="tsm-head wm-head">
+            <!-- terron 16.10 (владелец: «сюда иконку настроек, слева сверху»):
+                 из меню — сразу в настройки матча. -->
+            ${!this.menuMode
+              ? html`<span></span>`
+              : html`<button
+                  class="wm-gear"
+                  title=${L("Настройки", "Settings")}
+                  aria-label=${L("Настройки", "Settings")}
+                  @click=${() => this.openSettings()}
+                >
+                  ${uiIcon("settings", 20)}
+                </button>`}
+            <div class="wm-head-mid">
+              ${this.isWin ? html`<div class="win-crown">🏆</div>` : null}
+              <h2 class="tsm-title wm-title">${this._title || ""}</h2>
+              ${mapName
+                ? html`<div
+                    class="pause-map"
+                    style="display:flex;align-items:center;justify-content:center;gap:8px"
+                  >
+                    <span>${mapName}</span>
+                    ${difficultyKey
+                      ? html`<span class="hdr-sep">·</span
+                          ><span
+                            style="display:inline-flex;align-items:center;gap:2px"
+                            ><difficulty-display
+                              .difficultyKey=${difficultyKey}
+                            ></difficulty-display
+                          ></span>`
+                      : null}
+                    <!-- terron 30.07: время матча переехало СЮДА из отдельной
                      строки под статами — экран смерти и так высокий, а карта,
                      сложность и время читаются одной строкой. -->
-                <span class="hdr-sep">·</span
-                ><span class="hdr-time">${this.survivedLabel()}</span>
-                ${this.isWin && this._speedrunRank
-                  ? html`<span class="hdr-sep">·</span
-                      ><span class="hdr-time" style="color:#fbbf24"
-                        >#${this._speedrunRank}</span
-                      >`
-                  : null}
-              </div>`
-            : null}
-          <!-- terron: ЗОЛОТОЙ МАТЧ — плашка о награде победителю. Алмазы и
+                    <span class="hdr-sep">·</span
+                    ><span class="hdr-time">${this.survivedLabel()}</span>
+                    ${this.isWin && this._speedrunRank
+                      ? html`<span class="hdr-sep">·</span
+                          ><span class="hdr-time wm-rank"
+                            >#${this._speedrunRank}</span
+                          >`
+                      : null}
+                  </div>`
+                : null}
+            </div>
+            <button
+              class="tsm-close"
+              aria-label=${L("Закрыть", "Close")}
+              @click=${this.hide}
+            >
+              ×
+            </button>
+          </div>
+          <div class="tsm-body wm-body">
+            <!-- terron: ЗОЛОТОЙ МАТЧ — плашка о награде победителю. Алмазы и
                ачивку начисляет API на архиве матча (см. platform-api
                routes/games.ts), здесь только объявление. -->
-          ${this.isWin && this.isGoldenMatch()
-            ? html`<div
-                style=${this.isDiamondMatch()
-                  ? "margin:10px 0 2px;padding:8px 10px;border:1px solid #4aa8d8;background:rgba(74,168,216,0.16);color:#bfe6fa;font-weight:700;font-size:14px"
-                  : "margin:10px 0 2px;padding:8px 10px;border:1px solid #d4af37;background:rgba(212,175,55,0.14);color:#f7dd8a;font-weight:700;font-size:14px"}
-              >
-                ${this.isDiamondMatch()
-                  ? L("💎 Алмазный матч выигран", "💎 Diamond match won")
-                  : L("⭐ Золотой матч выигран", "⭐ Golden match won")}
-                ${eveningOf(this.game?.config()?.gameConfig()) !== null &&
-                this.game?.myPlayer()?.isAlive() === false
-                  ? L("— погибшим награды нет (", "— no reward if you died (")
-                  : "("}${eveningOf(this.game?.config()?.gameConfig()) ===
-                "team"
-                  ? L("до ", "up to ")
-                  : ""}+${this.eventPayout()}
-                <img
-                  src=${bloodDiamondIcon}
-                  alt=""
-                  style="display:inline-block;width:15px;height:15px;vertical-align:-3px;object-fit:contain"
-                />)
-                <!-- terron: играл без аккаунта — награда СОХРАНЕНА за этим
+            ${this.isWin && this.isGoldenMatch()
+              ? html`<div
+                  class="wm-event ${this.isDiamondMatch()
+                    ? "wm-event-diamond"
+                    : "wm-event-gold"}"
+                >
+                  ${this.isDiamondMatch()
+                    ? L("💎 Алмазный матч выигран", "💎 Diamond match won")
+                    : L("⭐ Золотой матч выигран", "⭐ Golden match won")}
+                  ${eveningOf(this.game?.config()?.gameConfig()) !== null &&
+                  this.game?.myPlayer()?.isAlive() === false
+                    ? L("— погибшим награды нет (", "— no reward if you died (")
+                    : "("}${(this.reward?.eventPts ?? 0) > 0
+                    ? ""
+                    : eveningOf(this.game?.config()?.gameConfig()) === "team"
+                      ? L("до ", "up to ")
+                      : ""}+${(this.reward?.eventPts ?? 0) > 0
+                    ? this.reward!.eventPts
+                    : this.eventPayout()}
+                  <img
+                    src=${bloodDiamondIcon}
+                    alt=""
+                    style="display:inline-block;width:15px;height:15px;vertical-align:-3px;object-fit:contain"
+                  />)
+                  <!-- terron: играл без аккаунта — награда СОХРАНЕНА за этим
                      браузером и придёт сразу после регистрации (миграция 058). -->
-                ${this._loggedIn === false
-                  ? html`<div
-                      style="margin-top:6px;font-weight:600;font-size:12.5px;color:#e8d9a8"
-                    >
-                      ${L(
-                        "Награда сохранена — заведи аккаунт, и алмазы придут на него",
-                        "Reward is saved — create an account and the diamonds are yours",
-                      )}
-                    </div>`
-                  : null}
-              </div>`
-            : null}
-          <!-- terron 30.07: подписи заменены игровыми иконками (единый
+                  ${this._loggedIn === false
+                    ? html`<div class="wm-event-sub">
+                        ${L(
+                          "Награда сохранена — заведи аккаунт, и алмазы придут на него",
+                          "Reward is saved — create an account and the diamonds are yours",
+                        )}
+                      </div>`
+                    : this._loggedIn === true && !Host.isPlatform()
+                      ? html`<div class="wm-event-sub">
+                          <a
+                            href="/shop"
+                            @click=${(e: Event) => {
+                              e.preventDefault();
+                              this.goTo("/shop");
+                            }}
+                            >${L(
+                              "Потратить в магазине: скины, ульты →",
+                              "Spend in the store: skins, ultimates →",
+                            )}</a
+                          >
+                        </div>`
+                      : null}
+                </div>`
+              : null}
+            <!-- terron 30.07: подписи заменены игровыми иконками (единый
                источник — components/ui/statIcons.ts), а вместо текущей
                территории — МАКСИМАЛЬНАЯ доля мира за матч: перед гибелью игрок
                всегда в хвосте, интересен пик. Тайлы ушли в подпись. -->
-          <div class="pause-stats">
-            <div class="pause-stat">
-              <div class="v">${renderNumber(Math.round(troops * cp))}</div>
-              <div class="l">${statIcon("troops", 15)}</div>
-            </div>
-            <div class="pause-stat">
-              <div class="v">
-                ${renderNumber(
-                  this.isWin ? Math.round(Number(gold) * cp) : gold,
-                )}
+            <div class="pause-stats">
+              <div class="pause-stat">
+                <div class="v">${renderNumber(Math.round(troops * cp))}</div>
+                <div class="l">${statIcon("troops", 15)}</div>
               </div>
-              <div class="l">${statIcon("gold", 15)}</div>
-            </div>
-            <div class="pause-stat">
-              <div class="v">${this.worldPctLabel()}</div>
-              <div class="l sub">
-                ${renderNumber(Math.round(tiles * cp))} ${L("тайлов", "tiles")}
+              <div class="pause-stat">
+                <div class="v">
+                  ${renderNumber(
+                    this.isWin ? Math.round(Number(gold) * cp) : gold,
+                  )}
+                </div>
+                <div class="l">${statIcon("gold", 15)}</div>
+              </div>
+              <div class="pause-stat">
+                <div class="v">${this.worldPctLabel()}</div>
+                <div class="l sub">
+                  ${renderNumber(Math.round(tiles * cp))}
+                  ${L("тайлов", "tiles")}
+                </div>
               </div>
             </div>
-          </div>
 
-          <!-- Заработок ПОД показателями (макет М1): сначала итоги боя,
+            <!-- Заработок ПОД показателями (макет М1): сначала итоги боя,
                затем сколько за них дали. -->
-          ${this.renderMatchReward()}
+            ${this.renderMatchReward()} ${this.renderGuestNudge()}
 
-          <!-- terron 30.07: ползунки звука — ТОЛЬКО в меню по ESC. На экране
+            <!-- terron 30.07: ползунки звука — ТОЛЬКО в меню по ESC. На экране
                итогов матч уже кончился, крутить громкость там незачем, а место
                они занимали заметное (решение владельца, макет М1).
                01.08: гейт с pauseMode переехал на menuMode — в спавн-фазе и
                после смерти ESC тоже меню, звук там нужен. -->
-          <div class="pause-vol" ?hidden=${!this.menuMode}>
-            <div class="pause-vol-row">
-              <button
-                class="pause-vol-ic"
-                style="background:none;border:none;cursor:pointer;padding:0;opacity:${isMuted(
-                  "music",
-                )
-                  ? 0.45
-                  : 1}"
-                title=${isMuted("music")
-                  ? L("Включить звук", "Unmute")
-                  : L("Выключить звук", "Mute")}
-                @click=${this.toggleMusicMute}
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="20"
-                  height="20"
-                  fill="currentColor"
-                  style="display:block;color:#e9e7df"
+            <div class="pause-vol" ?hidden=${!this.menuMode}>
+              <div class="pause-vol-row">
+                <button
+                  class="pause-vol-ic"
+                  style="background:none;border:none;cursor:pointer;padding:0;opacity:${isMuted(
+                    "music",
+                  )
+                    ? 0.45
+                    : 1}"
+                  title=${isMuted("music")
+                    ? L("Включить звук", "Unmute")
+                    : L("Выключить звук", "Mute")}
+                  @click=${this.toggleMusicMute}
                 >
-                  <path
-                    d="M9 5l12-2v3L9 8zM9 18a3 3 0 11-6 0 3 3 0 016 0zM21 16a3 3 0 11-6 0 3 3 0 016 0z"
-                  />
-                  <rect x="8" y="4" width="1.6" height="14" rx="0.8" />
-                  <rect x="19.4" y="2" width="1.6" height="14" rx="0.8" />
-                  ${isMuted("music")
-                    ? svg`<line x1="2" y1="2" x2="22" y2="22" stroke="#e25555" stroke-width="2.6" stroke-linecap="round" />`
-                    : ""}
-                </svg>
-              </button>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="1"
-                .value=${String(
-                  this.userSettings.backgroundMusicVolume() * 100,
-                )}
-                @input=${this.onMusicVolume}
-              />
-              <span class="pause-vol-val"
-                >${Math.round(
-                  this.userSettings.backgroundMusicVolume() * 100,
-                )}%</span
-              >
-            </div>
-            <div class="pause-vol-row">
-              <button
-                class="pause-vol-ic"
-                style="background:none;border:none;cursor:pointer;padding:0;opacity:${isMuted(
-                  "sfx",
-                )
-                  ? 0.45
-                  : 1}"
-                title=${isMuted("sfx")
-                  ? L("Включить звук", "Unmute")
-                  : L("Выключить звук", "Mute")}
-                @click=${this.toggleSfxMute}
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="20"
-                  height="20"
-                  fill="currentColor"
-                  style="display:block;color:#e9e7df"
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="20"
+                    height="20"
+                    fill="currentColor"
+                    style="display:block;color:currentColor"
+                  >
+                    <path
+                      d="M9 5l12-2v3L9 8zM9 18a3 3 0 11-6 0 3 3 0 016 0zM21 16a3 3 0 11-6 0 3 3 0 016 0z"
+                    />
+                    <rect x="8" y="4" width="1.6" height="14" rx="0.8" />
+                    <rect x="19.4" y="2" width="1.6" height="14" rx="0.8" />
+                    ${isMuted("music")
+                      ? svg`<line x1="2" y1="2" x2="22" y2="22" stroke="#c0392b" stroke-width="2.6" stroke-linecap="round" />`
+                      : ""}
+                  </svg>
+                </button>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  .value=${String(
+                    this.userSettings.backgroundMusicVolume() * 100,
+                  )}
+                  @input=${this.onMusicVolume}
+                />
+                <span class="pause-vol-val"
+                  >${Math.round(
+                    this.userSettings.backgroundMusicVolume() * 100,
+                  )}%</span
                 >
-                  <path d="M4 9v6h4l5 4V5L8 9H4z" />
-                  <path
-                    d="M16 8.5a4.5 4.5 0 010 7"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                  />
-                  <path
-                    d="M18.5 6a8 8 0 010 12"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                  />
-                  ${isMuted("sfx")
-                    ? svg`<line x1="2" y1="2" x2="22" y2="22" stroke="#e25555" stroke-width="2.6" stroke-linecap="round" />`
-                    : ""}
-                </svg>
-              </button>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="1"
-                .value=${String(this.userSettings.soundEffectsVolume() * 100)}
-                @input=${this.onSfxVolume}
-              />
-              <span class="pause-vol-val"
-                >${Math.round(
-                  this.userSettings.soundEffectsVolume() * 100,
-                )}%</span
-              >
+              </div>
+              <div class="pause-vol-row">
+                <button
+                  class="pause-vol-ic"
+                  style="background:none;border:none;cursor:pointer;padding:0;opacity:${isMuted(
+                    "sfx",
+                  )
+                    ? 0.45
+                    : 1}"
+                  title=${isMuted("sfx")
+                    ? L("Включить звук", "Unmute")
+                    : L("Выключить звук", "Mute")}
+                  @click=${this.toggleSfxMute}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="20"
+                    height="20"
+                    fill="currentColor"
+                    style="display:block;color:currentColor"
+                  >
+                    <path d="M4 9v6h4l5 4V5L8 9H4z" />
+                    <path
+                      d="M16 8.5a4.5 4.5 0 010 7"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                    />
+                    <path
+                      d="M18.5 6a8 8 0 010 12"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                    />
+                    ${isMuted("sfx")
+                      ? svg`<line x1="2" y1="2" x2="22" y2="22" stroke="#c0392b" stroke-width="2.6" stroke-linecap="round" />`
+                      : ""}
+                  </svg>
+                </button>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  .value=${String(this.userSettings.soundEffectsVolume() * 100)}
+                  @input=${this.onSfxVolume}
+                />
+                <span class="pause-vol-val"
+                  >${Math.round(
+                    this.userSettings.soundEffectsVolume() * 100,
+                  )}%</span
+                >
+              </div>
             </div>
+            ${this.renderTutorialOffer()}
+            ${this.showButtons
+              ? html`<div class="pause-btns">
+                  <button
+                    class="pause-btn secondary tsm-exit tsm-reset"
+                    @click=${this.hide}
+                  >
+                    ${resume ? iconPlay : iconEye}
+                    ${resume
+                      ? translateText("win_modal.resume")
+                      : translateText("win_modal.spectate")}
+                  </button>
+                  <button
+                    class="pause-btn home tsm-exit"
+                    @click=${this._handleExit}
+                  >
+                    ${leaveIcon} ${leaveLabel}
+                  </button>
+                </div>`
+              : html`<div class="pause-wait">…</div>`}
           </div>
-          ${this.renderTutorialOffer()}
-          ${this.showButtons
-            ? html`<div class="pause-btns">
-                <button class="pause-btn secondary" @click=${this.hide}>
-                  ${resume ? iconPlay : iconEye}
-                  ${resume
-                    ? translateText("win_modal.resume")
-                    : translateText("win_modal.spectate")}
-                </button>
-                <button class="pause-btn home" @click=${this._handleExit}>
-                  ${leaveIcon} ${leaveLabel}
-                </button>
-              </div>`
-            : html`<div class="pause-wait">…</div>`}
         </div>
       </div>
     `;
@@ -1137,8 +1340,8 @@ export class WinModal extends LitElement implements Controller {
   private renderTutorialOffer(): TemplateResult | null {
     if (!this.isDeath || !shouldShowTutorialEntry()) return null;
     return html`
-      <div class="text-center mb-4 bg-black/30 p-3 rounded-sm">
-        <p class="text-white mb-2">
+      <div class="wm-tut">
+        <p>
           ${L(
             "Тяжёлый старт? Освой основы — это быстро.",
             "Rough start? Learn the basics — it's quick.",
@@ -1179,10 +1382,14 @@ export class WinModal extends LitElement implements Controller {
     this.menuMode = false; // это экран итогов, а не меню по ESC
     // Победа в НАСТОЯЩЕМ матче (обучение не считается) — предложение обучения
     // больше не показываем нигде. См. Tutorial.shouldShowTutorialEntry.
-    if (this.isWin) markRealWin();
+    // terron 06.10: демо скина — ни «реальной победы», ни наград за матч
+    const demo = isSkinDemoActive();
+    if (this.isWin && !demo) markRealWin();
     crazyGamesSDK.gameplayStop();
-    void this.checkLoginForGoldenPrize(); // выиграл золотой без аккаунта?
-    void this.loadMatchReward(); // сколько заработал за матч (+ можно ли ×2)
+    if (!demo) {
+      void this.checkLoginForGoldenPrize(); // выиграл золотой без аккаунта?
+      void this.loadMatchReward(); // сколько заработал за матч (+ можно ли ×2)
+    }
     // count-up статов при победе (казино): 0→1 за ~1.2с через rAF.
     if (this.isWin) {
       this.celebrateProgress = 0;
@@ -1218,6 +1425,12 @@ export class WinModal extends LitElement implements Controller {
       this.hide();
     }
   };
+
+  /** Шестерёнка меню: закрыть меню и открыть настройки матча. */
+  private openSettings() {
+    this.hide();
+    this.eventBus?.emit(new ShowSettingsModalEvent(true));
+  }
 
   hide() {
     this.isVisible = false;
@@ -1405,6 +1618,7 @@ export class WinModal extends LitElement implements Controller {
     // награда прошлого матча не должна светиться в новом
     this.reward = null;
     this.rewardLoadedFor = null;
+    this.guest = null;
     this.rewardBusy = false;
   }
 

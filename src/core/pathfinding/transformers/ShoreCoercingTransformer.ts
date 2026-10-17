@@ -73,7 +73,28 @@ export class ShoreCoercingTransformer implements PathFinder<number> {
     let best: TileRef | null = null;
     let maxScore = -1;
 
-    for (const n of this.map.neighbors(tile)) {
+    // terron 14.10 ПАМЯТЬ: соседи без массивов (map.neighbors() создавал массив
+    // на тайл и ещё по одному на каждого водного соседа — ~4 % мусора
+    // симуляции). Порядок тот же, что у neighbors(): верх, низ, лево, право —
+    // при равном счёте побеждает первый, как раньше.
+    const w = this.map.width();
+    const lastRow = (this.map.height() - 1) * w;
+    const x = tile % w;
+    for (let k = 0; k < 4; k++) {
+      let n: TileRef;
+      if (k === 0) {
+        if (tile < w) continue;
+        n = tile - w;
+      } else if (k === 1) {
+        if (tile >= lastRow) continue;
+        n = tile + w;
+      } else if (k === 2) {
+        if (x === 0) continue;
+        n = tile - 1;
+      } else {
+        if (x === w - 1) continue;
+        n = tile + 1;
+      }
       if (!this.map.isWater(n)) continue;
 
       // Score by water neighbor count (connectivity)
@@ -93,10 +114,13 @@ export class ShoreCoercingTransformer implements PathFinder<number> {
   }
 
   private countWaterNeighbors(tile: TileRef): number {
+    const w = this.map.width();
+    const x = tile % w;
     let count = 0;
-    for (const n of this.map.neighbors(tile)) {
-      if (this.map.isWater(n)) count++;
-    }
+    if (tile >= w && this.map.isWater(tile - w)) count++;
+    if (tile < (this.map.height() - 1) * w && this.map.isWater(tile + w)) count++;
+    if (x !== 0 && this.map.isWater(tile - 1)) count++;
+    if (x !== w - 1 && this.map.isWater(tile + 1)) count++;
     return count;
   }
 }

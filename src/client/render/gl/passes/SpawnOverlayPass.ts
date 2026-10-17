@@ -71,6 +71,8 @@ export class SpawnOverlayPass {
   // State
   private active = false;
   private centers: SpawnCenter[] = [];
+  private readonly spawnA = new Float32Array(MAX_SPAWNS * 4);
+  private readonly spawnB = new Float32Array(MAX_SPAWNS * 4);
   private animTime = 0;
   private lastTime = 0;
 
@@ -163,28 +165,29 @@ export class SpawnOverlayPass {
     // terron: порядок отрисовки = порядок в массиве, причём РАНЬШЕ в цикле = ПОВЕРХ
     // (шейдер копит альфу «over»). Свою точку кладём ПОСЛЕДНЕЙ → её ореол уходит ПОД
     // чужие точки спавна: если кто-то налез на моё место, я вижу его поверх хало.
-    const ordered = [
-      ...this.centers.filter((c) => !c.isSelf),
-      ...this.centers.filter((c) => c.isSelf),
-    ];
-
-    // Upload spawn center data as vec4 arrays
-    const count = Math.min(ordered.length, MAX_SPAWNS);
-    const dataA = new Float32Array(count * 4);
-    const dataB = new Float32Array(count * 4);
-    for (let i = 0; i < count; i++) {
-      const c = ordered[i];
-      // terron: рамка СВОЕЙ точки спавна — АНТРАЦИТ (#2b2a24, как кнопки на
-      // главной), не чистый чёрный. Свой центр рисует только пульсирующую рамку
-      // вокруг флага (шейдер, isSelf-ветка). Цвет здесь = цвет рамки.
-      dataA[i * 4 + 0] = c.x;
-      dataA[i * 4 + 1] = c.y;
-      dataA[i * 4 + 2] = c.isSelf ? 43 / 255 : c.r; // R антрацита
-      dataA[i * 4 + 3] = c.isSelf ? 42 / 255 : c.g; // G
-      dataB[i * 4 + 0] = c.isSelf ? 36 / 255 : c.b; // B
-      dataB[i * 4 + 1] = c.isSelf ? 1 : 0;
-      dataB[i * 4 + 2] = c.isTeammate ? 1 : 0;
-      dataB[i * 4 + 3] = 0;
+    // terron 14.10: без промежуточных массивов на кадр (фаза спавна идёт на
+    // полной частоте) — два прохода по centers в постоянные буферы.
+    const dataA = this.spawnA;
+    const dataB = this.spawnB;
+    let i = 0;
+    for (let pass = 0; pass < 2 && i < MAX_SPAWNS; pass++) {
+      const wantSelf = pass === 1;
+      for (const c of this.centers) {
+        if (i >= MAX_SPAWNS) break;
+        if (c.isSelf !== wantSelf) continue;
+        // terron: рамка СВОЕЙ точки спавна — АНТРАЦИТ (#2b2a24, как кнопки на
+        // главной), не чистый чёрный. Свой центр рисует только пульсирующую
+        // рамку вокруг флага (шейдер, isSelf-ветка). Цвет здесь = цвет рамки.
+        dataA[i * 4 + 0] = c.x;
+        dataA[i * 4 + 1] = c.y;
+        dataA[i * 4 + 2] = c.isSelf ? 43 / 255 : c.r; // R антрацита
+        dataA[i * 4 + 3] = c.isSelf ? 42 / 255 : c.g; // G
+        dataB[i * 4 + 0] = c.isSelf ? 36 / 255 : c.b; // B
+        dataB[i * 4 + 1] = c.isSelf ? 1 : 0;
+        dataB[i * 4 + 2] = c.isTeammate ? 1 : 0;
+        dataB[i * 4 + 3] = 0;
+        i++;
+      }
     }
     gl.uniform4fv(this.uSpawnA, dataA);
     gl.uniform4fv(this.uSpawnB, dataB);

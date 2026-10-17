@@ -356,6 +356,19 @@ export async function sendMagicLink(email: string): Promise<boolean> {
   }
 }
 
+/** terron 10.10: игровой ник гостя — сервер делает его именем НОВОГО аккаунта
+ *  (вместо настоящего имени из Google / части почты). Автоник не шлём. */
+// ⚠️ null, а не undefined: поле обязано доехать (JSON.stringify выкидывает
+// undefined) — по его наличию сервер отличает новый клиент от старого.
+function guestNick(): string | null {
+  try {
+    const n = (localStorage.getItem("username") ?? "").trim();
+    return n && !/^anon\d*$/i.test(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 // terron: вход по короткому коду из письма (когда письмо открыто на другом
 // устройстве). Ставит refresh-куку как и магик-ссылка. true = успех.
 export async function loginWithCode(
@@ -370,7 +383,11 @@ export async function loginWithCode(
         ...platformAuthHeaders(),
       },
       credentials: "include",
-      body: JSON.stringify({ email: email.trim().toLowerCase(), code }),
+      body: JSON.stringify({
+        email: email.trim().toLowerCase(),
+        code,
+        nick: guestNick(),
+      }),
     });
     // Успешный вход → сессия есть, разрешаем refresh снова.
     if (response.ok) __sessionKnownAbsent = false;
@@ -378,6 +395,70 @@ export async function loginWithCode(
   } catch (error) {
     console.error("loginWithCode failed:", error);
     return false;
+  }
+}
+
+/**
+ * terron 07.10: вход через Google. `credential` — ID-токен Google (кнопка на
+ * сайте или Credential Manager в Android-апке). Сервер проверяет его сам и
+ * решает: войти в привязанный аккаунт, в аккаунт с той же подтверждённой
+ * почтой, завести новый — или (если мы уже вошли) привязать Google к текущему.
+ */
+export type GoogleLoginResult = "ok" | "linked" | "elsewhere" | "fail";
+export async function loginWithGoogle(
+  credential: string,
+): Promise<GoogleLoginResult> {
+  return socialLogin("/auth/google", { credential });
+}
+
+/**
+ * terron 14.10: вход через Apple (iOS-апка). `identityToken` — JWT Apple; дальше
+ * тот же путь и те же правила, что у Google (сервер: socialSignIn).
+ */
+export async function loginWithApple(identityToken: string): Promise<GoogleLoginResult> {
+  return socialLogin("/auth/apple", { identityToken });
+}
+
+async function socialLogin(
+  path: "/auth/google" | "/auth/apple",
+  token: Record<string, string>,
+): Promise<GoogleLoginResult> {
+  const body: Record<string, unknown> = {
+    ...token,
+    anonIds: getAnonPersistentIDs(),
+    nick: guestNick(),
+  };
+  try {
+    const ref = localStorage.getItem("terron_ref");
+    const refLobby = localStorage.getItem("terron_ref_lobby");
+    const refProfile = localStorage.getItem("terron_ref_profile");
+    if (ref && /^[A-Za-z0-9]{4,16}$/.test(ref)) body.ref = ref;
+    else if (refLobby) body.reflobby = refLobby;
+    else if (refProfile) body.refprofile = refProfile;
+  } catch {
+    /* хранилище запрещено — без реферала */
+  }
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...platformAuthHeaders(),
+  };
+  if (__jwt) headers.Authorization = `Bearer ${__jwt}`;
+  try {
+    const r = await fetch(`${getApiBase()}${path}`, {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify(body),
+    });
+    if (r.status === 409) return "elsewhere";
+    if (!r.ok) return "fail";
+    const j = (await r.json().catch(() => ({}))) as { linked?: boolean };
+    if (j.linked) return "linked";
+    __sessionKnownAbsent = false;
+    return "ok";
+  } catch (error) {
+    console.error("social login failed:", path, error);
+    return "fail";
   }
 }
 

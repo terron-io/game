@@ -27,6 +27,7 @@ import {
   createTexture2D,
   shaderSrc,
 } from "../utils/GlUtils";
+import { mapLayout, padMapData, uploadMapRows } from "../utils/MapLayout";
 import { TILE_DEFINES } from "../utils/TileCodec";
 
 // ---------------------------------------------------------------------------
@@ -107,10 +108,23 @@ export class RailroadPass {
 
   private cpuRailroadState: Uint8Array;
   private railroadDirty = false;
+  // terron 14.10: строки, ждущие заливки (копятся, пока рельсы не рисуются —
+  // на дальнем зуме draw выходит раньше флаша). railAll = залить всю карту.
+  private railPendingRows = new Uint8Array(0);
+  private railAll = false;
 
   private cpuGhostRailState: Uint8Array;
   private ghostRailDirty = false;
   private ghostOwnerID = 0;
+  // terron 14.10 ПЕРФ (телефоны): гост приходит КАЖДЫЙ КАДР (BuildPreviewController
+  // ведёт его за курсором), а жд-часть меняется не чаще хода. Раньше каждый
+  // кадр обнулялась и заливалась в GPU вся карта (2–8 МБ × 60/с). Теперь:
+  // те же массивы — выходим; другие — стираем только прошлые клетки госта и
+  // льём только их строки.
+  private ghostKeyPaths: unknown = undefined;
+  private ghostKeyOverlap: unknown = undefined;
+  private ghostSetRefs: number[] = [];
+  private ghostPendingRows = new Uint8Array(0);
 
   constructor(
     private gl: WebGL2RenderingContext,
@@ -196,23 +210,47 @@ export class RailroadPass {
         gl.TEXTURE_2D,
         0,
         gl.R8UI,
-        this.mapW,
-        this.mapH,
+        mapLayout().texW, // terron 14.10: раскладка карты (MapLayout.ts)
+        mapLayout().texH,
         0,
         gl.RED_INTEGER,
         gl.UNSIGNED_BYTE,
-        data,
+        data === null ? null : padMapData(data),
       );
     };
     resize(this.railroadTex, this.cpuRailroadState);
     resize(this.ghostRailTex, this.cpuGhostRailState);
   }
 
-  uploadRailroadState(railroadState: Uint8Array): void {
+  uploadRailroadState(
+    railroadState: Uint8Array,
+    dirtyRows?: Uint8Array | null,
+  ): void {
     // Зовётся только при изменениях ж/д (railroadDirty в Upload) —
     // первое изменение = первая ж/д на карте → разворачиваемся.
+    const firstExpand = !this.fullSize;
     this.ensureFullSize();
-    this.cpuRailroadState.set(railroadState);
+    if (this.railPendingRows.length !== this.mapH) {
+      this.railPendingRows = new Uint8Array(this.mapH);
+    }
+    // terron 14.10 ПЕРФ: копируем только тронутые строки. Всю карту — при
+    // первом развороте, без карты строк (восстановление контекста) и если
+    // строк не столько, сколько у карты.
+    if (firstExpand || !dirtyRows || dirtyRows.length !== this.mapH) {
+      this.cpuRailroadState.set(railroadState);
+      this.railAll = true;
+    } else {
+      const w = this.mapW;
+      const pend = this.railPendingRows;
+      for (let r = 0; r < dirtyRows.length; r++) {
+        if (dirtyRows[r] !== 1) continue;
+        this.cpuRailroadState.set(
+          railroadState.subarray(r * w, (r + 1) * w),
+          r * w,
+        );
+        pend[r] = 1;
+      }
+    }
     this.railroadDirty = true;
   }
 
@@ -220,6 +258,16 @@ export class RailroadPass {
   // ОБЩУЮ R8UI-текстуру — этот пасс видит их автоматически (мосты/вода).
 
   updateGhostPreview(data: GhostPreviewData | null): void {
+    const paths = data ? data.ghostRailPaths : null;
+    const overlap = data ? data.overlappingRailroads : null;
+    const owner = data ? data.ownerID : 0;
+    if (
+      paths === this.ghostKeyPaths &&
+      overlap === this.ghostKeyOverlap &&
+      owner === this.ghostOwnerID
+    ) {
+      return; // жд-часть госта та же — курсор сдвинулся, рельсы нет
+    }
     if (!this.fullSize) {
       // Гост без жд-контента (город/порт и т.п.) — рисовать нечего, спим.
       const hasRail =
@@ -229,7 +277,22 @@ export class RailroadPass {
       if (!hasRail) return;
       this.ensureFullSize();
     }
-    this.cpuGhostRailState.fill(0);
+    this.ghostKeyPaths = paths;
+    this.ghostKeyOverlap = overlap;
+    this.ghostOwnerID = owner;
+    if (this.ghostPendingRows.length !== this.mapH) {
+      this.ghostPendingRows = new Uint8Array(this.mapH);
+    }
+    const w = this.mapW;
+    const pend = this.ghostPendingRows;
+    const cpu = this.cpuGhostRailState;
+    const set = this.ghostSetRefs;
+    let touched = set.length > 0;
+    for (const ref of set) {
+      cpu[ref] = 0;
+      pend[(ref / w) | 0] = 1;
+    }
+    set.length = 0;
 
     if (data) {
       const maxRef = this.mapW * this.mapH;
@@ -240,7 +303,10 @@ export class RailroadPass {
         const tiles = this.computePathOrientations(path);
         for (const t of tiles) {
           if (t.ref >= 0 && t.ref < maxRef) {
-            this.cpuGhostRailState[t.ref] = t.type + 1;
+            cpu[t.ref] = t.type + 1;
+            set.push(t.ref);
+            pend[(t.ref / w) | 0] = 1;
+            touched = true;
           }
         }
       }
@@ -249,16 +315,42 @@ export class RailroadPass {
       // overlappingRailroads contains resolved tile refs (not rail IDs)
       for (const ref of data.overlappingRailroads) {
         if (ref >= 0 && ref < maxRef) {
-          this.cpuGhostRailState[ref] = 7;
+          cpu[ref] = 7;
+          set.push(ref);
+          pend[(ref / w) | 0] = 1;
+          touched = true;
         }
       }
-
-      this.ghostOwnerID = data.ownerID;
-    } else {
-      this.ghostOwnerID = 0;
     }
 
-    this.ghostRailDirty = true;
+    if (touched) this.ghostRailDirty = true;
+  }
+
+  /**
+   * Залить непрерывные участки помеченных строк (и снять пометки) в
+   * привязанную текстуру. Не всё между первой и последней: две правки на
+   * разных концах карты — два маленьких участка.
+   */
+  private uploadRowRuns(pend: Uint8Array, src: Uint8Array): void {
+    const gl = this.gl;
+    const h = pend.length;
+    let runStart = -1;
+    for (let r = 0; r <= h; r++) {
+      if (r < h && pend[r] === 1) {
+        if (runStart < 0) runStart = r;
+        pend[r] = 0;
+      } else if (runStart >= 0) {
+        uploadMapRows(
+          gl,
+          runStart,
+          r - 1,
+          gl.RED_INTEGER,
+          gl.UNSIGNED_BYTE,
+          src,
+        );
+        runStart = -1;
+      }
+    }
   }
 
   /** Draw the railroad overlay. Must be called with alpha blending enabled. */
@@ -282,17 +374,22 @@ export class RailroadPass {
     if (this.railroadDirty) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.railroadTex);
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
-        0,
-        0,
-        0,
-        this.mapW,
-        this.mapH,
-        gl.RED_INTEGER,
-        gl.UNSIGNED_BYTE,
-        this.cpuRailroadState,
-      );
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      const pend = this.railPendingRows;
+      if (this.railAll || pend.length !== this.mapH) {
+        uploadMapRows(
+          gl,
+          0,
+          this.mapH - 1,
+          gl.RED_INTEGER,
+          gl.UNSIGNED_BYTE,
+          this.cpuRailroadState,
+        );
+        pend.fill(0);
+      } else {
+        this.uploadRowRuns(pend, this.cpuRailroadState);
+      }
+      this.railAll = false;
       this.railroadDirty = false;
     }
 
@@ -300,17 +397,8 @@ export class RailroadPass {
     if (this.ghostRailDirty) {
       gl.activeTexture(gl.TEXTURE4);
       gl.bindTexture(gl.TEXTURE_2D, this.ghostRailTex);
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
-        0,
-        0,
-        0,
-        this.mapW,
-        this.mapH,
-        gl.RED_INTEGER,
-        gl.UNSIGNED_BYTE,
-        this.cpuGhostRailState,
-      );
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      this.uploadRowRuns(this.ghostPendingRows, this.cpuGhostRailState);
       this.ghostRailDirty = false;
     }
 

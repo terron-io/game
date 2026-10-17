@@ -255,14 +255,23 @@ export class NationStructureBehavior {
     const attackerSet = new Set(landAttacks.map((a) => a.attacker()));
     if (attackerSet.size === 0) return [];
 
+    // terron 14.10 ПАМЯТЬ: без массива соседей на каждый тайл границы
+    // (40 МБ мусора за две минуты). Достаточно «хоть один сосед — атакующий»,
+    // порядок обхода тот же, что у game.neighbors().
     const frontTiles: TileRef[] = [];
-    outer: for (const borderTile of player.borderTiles()) {
-      for (const neighbor of game.neighbors(borderTile)) {
-        const owner = game.owner(neighbor);
-        if (attackerSet.has(owner as Player)) {
-          frontTiles.push(borderTile);
-          continue outer;
-        }
+    const w = game.width();
+    const lastRow = (game.height() - 1) * w;
+    const hostile = (n: TileRef): boolean =>
+      attackerSet.has(game.owner(n) as Player);
+    for (const t of player.borderTiles()) {
+      const x = t % w;
+      if (
+        (t >= w && hostile(t - w)) ||
+        (t < lastRow && hostile(t + w)) ||
+        (x !== 0 && hostile(t - 1)) ||
+        (x !== w - 1 && hostile(t + 1))
+      ) {
+        frontTiles.push(t);
       }
     }
     return frontTiles;

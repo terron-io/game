@@ -18,9 +18,10 @@
 // Поэтому хост и разрешение разведены: `payHost()` отвечает ГДЕ мы, а не что
 // можно.
 import { clientPlatform } from "./Analytics";
+import { platformContext } from "./PlatformContext";
+import { playCountry } from "./PlayCountry";
 
 declare const __PLATFORM_BUILD__: string | undefined;
-import { platformContext } from "./PlatformContext";
 
 export type PayHost =
   /** Наш сайт в обычной вкладке (или наш же iframe на itch — см. ниже). */
@@ -91,7 +92,22 @@ export function payHost(): PayHost {
 
 /** Можно ли ПРЕДЛАГАТЬ нашу платёжку (Pally). Сервер проверяет это же сам. */
 export function ourPaymentsAllowed(): boolean {
-  return payHost().kind === "site";
+  const h = payHost();
+  if (h.kind === "site") return true;
+  // terron 07.10: в Android-апке своя оплата (Pally) — только для аккаунтов
+  // Google Play из России (страну отдаёт Google, см. AndroidApp). Сервер
+  // проверяет то же самое по заголовку X-Terron-Play-Country.
+  return isAndroidNativeHost(h) && playCountry() === "RU";
+}
+
+/** terron 14.10: наша iOS-апка (покупки — только App Store, см. IosStore). */
+export function isIosNativeHost(h: PayHost = payHost()): boolean {
+  return h.kind === "native" && h.token === "native-ios";
+}
+
+/** Наша Android-апка с мостом (а не webview-* старой оболочки). */
+export function isAndroidNativeHost(h: PayHost = payHost()): boolean {
+  return h.kind === "native" && h.token === "native-android";
 }
 
 /**
@@ -108,5 +124,8 @@ export function payHostHeaders(): Record<string, string> {
   const h = payHost();
   const token =
     h.kind === "native" ? h.token : h.kind === "platform" ? "embed" : "web";
-  return { "X-Terron-Client": token };
+  const out: Record<string, string> = { "X-Terron-Client": token };
+  const pc = playCountry();
+  if (pc && isAndroidNativeHost(h)) out["X-Terron-Play-Country"] = pc;
+  return out;
 }

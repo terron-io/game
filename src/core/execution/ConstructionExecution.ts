@@ -28,6 +28,10 @@ import { MissileSiloExecution } from "./MissileSiloExecution";
 import { NuclearPlantExecution } from "./NuclearPlantExecution";
 import { NukeExecution } from "./NukeExecution";
 import { PactExecution } from "./PactExecution";
+import { SpyExecution } from "./SpyExecution";
+import { SwarmStrikeExecution } from "./SwarmStrikeExecution";
+import { RecruitmentExecution } from "./RecruitmentExecution";
+import { HistoryTextbooksExecution } from "./HistoryTextbooksExecution";
 import { PortExecution } from "./PortExecution";
 import { RailGunExecution } from "./RailGunExecution";
 import { RailGunShellExecution } from "./RailGunShellExecution";
@@ -142,6 +146,13 @@ const STRUCTURE_EXECUTIONS: Record<
   // terron: ДВОРЕЦ НАЦИЙ — штаб, пассив (GameImpl.breakAlliance +
   // NationAllianceBehavior). new-units/PEACE.md
   [UnitType.PeacePalace]: null,
+  [UnitType.Espionage]: null, // terron 07.10: шпионаж — пассив-штаб
+  // terron 07.10: ЛЕНД-ЛИЗ — пассив-штаб; вся логика в PlayerImpl.tickLendLease.
+  [UnitType.LendLease]: null,
+  // terron 07.10: РОЙ — пассив-штаб (скорость дронов в SuicideDroneExecution).
+  [UnitType.DroneSwarm]: null,
+  // terron 07.10: РЕАКТИВНЫЕ ДРОНЫ — пассив-штаб (уворот в SAMMissileExecution).
+  [UnitType.JetDrones]: null,
   // terron: ПИРАТСТВО — пассив: эффекты в WarshipExecution/ShellExecution/Config
   // по Player.hasUltimate(Piracy), рендер по UnitImpl.subState. TZ-ult-unlocks.md
   // terron: штаб Пиратства — ПОРТ (шлёт торговые лодки, спавнит корабли).
@@ -191,6 +202,21 @@ export class ConstructionExecution implements Execution {
       // For non-structure units (nukes/warship), charge once and delegate to specialized executions.
       const isStructure = this.isStructure(this.constructionType);
       if (!isStructure) {
+        // terron 07.10: ПРОМЫШЛЕННЫЙ ШПИОНАЖ — каст за счёт украденного заряда
+        // тратит его ЗДЕСЬ, один раз на применение: заряд и есть «одно
+        // использование». Не прошёл проверку — заряд не трогаем, ничего не шлём.
+        if (this.player.castViaStolen(this.constructionType)) {
+          // Заряд обязан быть В НАЛИЧИИ: короткое окно после траты служит только
+          // исполнителю уже применённого каста, второе применение им не пройдёт.
+          if (
+            !this.player.stolenCasts().includes(this.constructionType) ||
+            this.player.canBuild(this.constructionType, this.tile) === false
+          ) {
+            this.active = false;
+            return;
+          }
+          this.player.consumeStolenCast(this.constructionType);
+        }
         // Defer validation and gold deduction to the specific execution
         this.completeConstruction();
         this.active = false;
@@ -352,9 +378,33 @@ export class ConstructionExecution implements Execution {
       case UnitType.Pact:
         this.mg.addExecution(new PactExecution(player, this.tile));
         break;
+      // terron 07.10: «Шпион» — каст шпионажа (копия чужой активки).
+      case UnitType.Spy:
+        this.mg.addExecution(new SpyExecution(player, this.tile));
+        break;
+      // terron 07.10: «Реактивный дрон» — обычный дрон в режиме «реактивный».
+      case UnitType.JetDrone:
+        this.mg.addExecution(
+          new SuicideDroneExecution(player, this.tile, null, true),
+        );
+        break;
+      // terron 07.10: «Налёт роя» — troops = число дронов (слайдер).
+      case UnitType.SwarmStrike:
+        this.mg.addExecution(
+          new SwarmStrikeExecution(player, this.tile, this.troops ?? 1),
+        );
+        break;
       // terron: «Это катастрофа!» — каст Зелёных (травля: штраф к доходу).
       case UnitType.Catastrophe:
         this.mg.addExecution(new CatastropheExecution(player, this.tile));
+        break;
+      // terron 07.10: «Перевербовка» — каст Реваншизма.
+      case UnitType.Recruitment:
+        this.mg.addExecution(new RecruitmentExecution(player, this.tile));
+        break;
+      // terron 07.10: «Учебники истории» — каст Реваншизма v2.
+      case UnitType.HistoryTextbooks:
+        this.mg.addExecution(new HistoryTextbooksExecution(player, this.tile));
         break;
       // terron: «Рекультивация» — каст АЭС (уборка пепла за деньги).
       case UnitType.Recultivation:

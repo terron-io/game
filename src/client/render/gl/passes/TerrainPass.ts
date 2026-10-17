@@ -10,6 +10,7 @@
  * ещё −1 байт/px при ж/д. Water-nuke дельты обновляют ОДНУ текстуру байтом.
  */
 
+import { tileTexel, uploadMapRows } from "../utils/MapLayout";
 import terrainFragSrc from "../shaders/terrain/terrain.frag.glsl?raw";
 import terrainVertSrc from "../shaders/terrain/terrain.vert.glsl?raw";
 import { encodeTerrainTile } from "../utils/ColorUtils";
@@ -125,11 +126,12 @@ export class TerrainPass {
       const x = ref % this.mapW;
       const y = (ref - x) / this.mapW;
       this.byteScratch[0] = bytes[i];
+      const [tx, ty] = tileTexel(x, y);
       gl.texSubImage2D(
         gl.TEXTURE_2D,
         0,
-        x,
-        y,
+        tx,
+        ty,
         1,
         1,
         gl.RED_INTEGER,
@@ -146,18 +148,37 @@ export class TerrainPass {
    * и контекст умирал второй раз прямо на пересборке (на маке владельца это
    * дважды уронило систему целиком). `bytes` — байт рельефа на КАЖДЫЙ тайл.
    */
+  /**
+   * terron 15.10: изменённые строки участками [y0, y1, …] из массива рельефа
+   * ВСЕЙ карты (`bytes[y·W + x]`). Один вызов на участок вместо 1×1 на тайл.
+   * Сложенную раскладку (MapLayout) разруливает uploadMapRows.
+   */
+  applyTerrainRows(bytes: Uint8Array, rowRuns: readonly number[]): void {
+    if (bytes.length < this.mapW * this.mapH) return;
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    for (let i = 0; i + 1 < rowRuns.length; i += 2) {
+      uploadMapRows(
+        gl,
+        rowRuns[i],
+        rowRuns[i + 1],
+        gl.RED_INTEGER,
+        gl.UNSIGNED_BYTE,
+        bytes,
+      );
+    }
+  }
+
   uploadFullTerrain(bytes: Uint8Array): void {
     if (bytes.length < this.mapW * this.mapH) return;
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
+    uploadMapRows(
+      gl,
       0,
-      0,
-      0,
-      this.mapW,
-      this.mapH,
+      this.mapH - 1,
       gl.RED_INTEGER,
       gl.UNSIGNED_BYTE,
       bytes,

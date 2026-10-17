@@ -406,6 +406,39 @@ export const TUN = {
   respiteCost: T.TERRON_RESPITE_COST,
   /** Дворец наций: каст «Пакт» и пассивы (PEACE.md). */
   pactCost: T.TERRON_PACT_COST,
+  /** Промышленный шпионаж: цена каста «Шпион» (SPY.md). */
+  spyCost: T.TERRON_SPY_COST,
+  /** Ленд-лиз: скидка, рассрочка и «Изгой» (LENDLEASE.md). */
+  lendLeaseDiscountPct: T.TERRON_LENDLEASE_DISCOUNT_PCT,
+  lendLeaseInstallments: T.TERRON_LENDLEASE_INSTALLMENTS,
+  lendLeaseInstallmentSec: toSec(T.TERRON_LENDLEASE_INSTALLMENT_PERIOD_TICKS),
+  outcastMin: Math.round(T.TERRON_OUTCAST_TICKS / 600),
+  outcastCutPct: T.TERRON_OUTCAST_TRADE_CUT_PCT_PER_LEVEL,
+  /** Рой: налёт и пассив (SWARM.md). */
+  swarmDroneCost: T.TERRON_SWARM_DRONE_COST,
+  swarmMaxDrones: T.TERRON_SWARM_MAX_DRONES,
+  swarmMaxAirports: T.TERRON_SWARM_MAX_AIRPORTS,
+  swarmBuildSec: toSec(T.TERRON_SWARM_BUILD_TICKS),
+  swarmRadiusMin: T.swarmRadius(1),
+  swarmRadiusMax: T.swarmRadius(T.TERRON_SWARM_MAX_DRONES),
+  /** Реактивные дроны (JETDRONE.md). */
+  jetDroneCost: T.TERRON_JETDRONE_COST,
+  jetDroneBlastMult: T.TERRON_JETDRONE_BLAST_MULT,
+  droneDodgePct: T.TERRON_DRONE_DODGE_PCT,
+  jetDronesPriceCap: T.TERRON_JETDRONES_DRONE_PRICE_CAP,
+  /** 12.10: прибавка скорости дронов у «Реактивных дронов» (была у Роя). */
+  jetSpeedBonusPct: T.TERRON_JETDRONES_SPEED_PCT - 100,
+  /** 12.10: уровни аэропорта — с какого уровня десант и дроны, пол перезарядки. */
+  airportLandingLevel: T.TERRON_AIRPORT_LANDING_LEVEL,
+  airportDroneLevel: T.TERRON_AIRPORT_DRONE_LEVEL,
+  airportDroneCooldownMinSec: toSec(T.TERRON_AIRPORT_DRONE_COOLDOWN_MIN_TICKS),
+  airportDroneCooldownStepSec: toSec(T.TERRON_AIRPORT_DRONE_COOLDOWN_STEP_TICKS),
+  airportFlightRarity: T.TERRON_AIRPORT_FLIGHT_RARITY,
+  /** Реваншизм: каст «Перевербовка». */
+  recruitmentCost: T.TERRON_RECRUITMENT_COST,
+  /** Реваншизм v2: каст «Учебники истории». */
+  textbooksCost: T.TERRON_TEXTBOOKS_COST,
+  textbooksBonusPct: T.TERRON_TEXTBOOKS_BONUS_PCT,
   pactMin: 5,
   pactRecastMin: Math.round(T.TERRON_PACT_RECAST_COOLDOWN_TICKS / 600),
   peaceTraitorSec: toSec(T.TERRON_PEACE_TRAITOR_TICKS),
@@ -521,6 +554,22 @@ export const BUILD_DESC_PARAMS = {
   railgun_factory_discount_pct: TUN.railgunFactoryDiscountPct,
   railgun_factories_min_reload: TUN.railgunFactoriesForMinReload,
   railgun_speed_max_s: TUN.railgunSpeedMaxPerSec,
+  // terron 07.10: ЛЕНД-ЛИЗ — скидка, доля первого взноса, срок «Изгоя».
+  lend_lease_pct: TUN.lendLeaseDiscountPct,
+  lend_lease_parts: TUN.lendLeaseInstallments,
+  outcast_min: TUN.outcastMin,
+  // terron 07.10: РОЙ — пассив и налёт.
+  // terron 12.10: УРОВНИ АЭРОПОРТА; скорость дронов — у Реактивных дронов.
+  airport_landing_lvl: TUN.airportLandingLevel,
+  airport_drone_lvl: TUN.airportDroneLevel,
+  jet_speed_pct: TUN.jetSpeedBonusPct,
+  swarm_max: TUN.swarmMaxDrones,
+  // terron 07.10: РЕАКТИВНЫЕ ДРОНЫ — уворот, потолок цены, взрыв.
+  drone_dodge_pct: TUN.droneDodgePct,
+  jet_blast_mult: TUN.jetDroneBlastMult,
+  jet_price_cap_k: TUN.jetDronesPriceCap / 1000,
+  // terron 07.10: РЕВАНШИЗМ v2 — «Учебники истории».
+  textbooks_pct: TUN.textbooksBonusPct,
 } as const;
 
 // ── DERIVED: производные величины (считаем, а не хардкодим) ─────────────────
@@ -544,11 +593,11 @@ export const DERIVED = {
     TUN.religionTilesBase + TUN.religionTilesPerTemple * temples,
 
   /**
-   * Аэропорт: рейс отправляется с шансом 1/18 за проверку, проверка раз в
+   * Аэропорт: рейс отправляется с шансом 1/36 за проверку (12.10: вдвое реже, груз ×2), проверка раз в
    * 10 тиков (1 с) → в среднем борт раз в ~18 с ожидания решения + задержка
    * вылета 2–7 с. Константы DISPATCH_ONE_IN/DELAY живут в AirportExecution.
    */
-  airportDispatchOneIn: 18,
+  airportDispatchOneIn: 18 * T.TERRON_AIRPORT_FLIGHT_RARITY,
   airportDelayMinSec: 2,
   airportDelayMaxSec: 7,
 

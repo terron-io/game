@@ -127,7 +127,7 @@ export function simpleHash(str: string): number {
 
 export function calculateBoundingBox(
   gm: GameMap,
-  borderTiles: ReadonlySet<TileRef>,
+  borderTiles: Iterable<TileRef>,
 ): { min: Cell; max: Cell } {
   let minX = Infinity,
     minY = Infinity,
@@ -137,13 +137,28 @@ export function calculateBoundingBox(
   // terron 04.09 ПЕРФ: координаты инлайном (те же формулы, что gm.x/gm.y) —
   // это горячий путь removeClusters на 100К-тайловых странах.
   const w = gm.width();
-  for (const tile of borderTiles) {
-    const x = tile % w;
-    const y = (tile / w) | 0;
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
+  // terron 14.10 ПАМЯТЬ: массивы (кластеры анклавов — Int32Array) обходим индексом,
+  // без итератора; Set — как раньше.
+  const arr = borderTiles as unknown as ArrayLike<TileRef>;
+  if (typeof arr.length === "number") {
+    for (let i = 0; i < arr.length; i++) {
+      const tile = arr[i];
+      const x = tile % w;
+      const y = (tile / w) | 0;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  } else {
+    for (const tile of borderTiles) {
+      const x = tile % w;
+      const y = (tile / w) | 0;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
   }
 
   return { min: new Cell(minX, minY), max: new Cell(maxX, maxY) };

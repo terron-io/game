@@ -51,6 +51,9 @@ import { STRUCTURE_TYPES } from "../render/types";
 import { PlayerView } from "./PlayerView";
 import { UnitView } from "./UnitView";
 
+// terron 14.10: ничейная земля без состояния — один объект на всё.
+const TERRA_NULLIUS = new TerraNulliusImpl();
+
 const TRAIL_TYPES: ReadonlySet<UnitType> = new Set<UnitType>([
   UnitType.TransportShip,
   UnitType.AtomBomb,
@@ -74,6 +77,13 @@ type TrainPlanState = {
   usedLen: number;
   lastAdvancedTick: Tick;
 };
+
+interface MotionPlanEntry {
+  planId: number;
+  startTick: number;
+  ticksPerStep: number;
+  path: Uint32Array;
+}
 
 export class GameView implements GameMap {
   private lastUpdate: GameUpdateViewData | null;
@@ -104,6 +114,11 @@ export class GameView implements GameMap {
   private smallIDToID = new Map<number, PlayerID>();
   private _players = new Map<PlayerID, PlayerView>();
   private _units = new Map<number, UnitView>();
+  // terron 15.10 ЛАГИ ТЕЛЕФОНОВ: индекс юнитов по типу. units(тип) зовут
+  // контроллеры и HUD на КАЖДОМ кадре (60/с), и каждый вызов обходил все юниты
+  // карты ради одного-двух типов. Порядок внутри типа = порядок вставки в _units
+  // (id не переиспользуется без удаления), поэтому ответ совпадает с прежним.
+  private _unitsByType = new Map<UnitType, Map<number, UnitView>>();
   /**
    * Long-lived state maps (renderer's plain-object shape). Each entry shares
    * its identity with the corresponding PlayerView.state / UnitView.state, so
@@ -124,9 +139,25 @@ export class GameView implements GameMap {
   private _names = new Map<string, NameEntry>();
   /** Reusable scratch buffers for per-tick deltas. */
   private readonly _changedTilesScratch: TilePair[] = [];
+  // terron 14.10 ПАМЯТЬ: пул пар для _changedTilesScratch. Раньше на КАЖДЫЙ
+  // изменённый тайл каждый ход создавался новый объект (тысячи в ход на большой
+  // карте — главный мусор главного потока). Получатели (Upload → TerritoryPass)
+  // читают пары синхронно в том же кадре и копируют ref числом, так что
+  // переиспользовать объекты со следующего хода безопасно.
+  private readonly _tilePairPool: TilePair[] = [];
   private readonly _trailIdsScratch: number[] = [];
+  // terron 14.10: цели мои/союзников/тиммейтов — один раз за ход, а не
+  // по проходу всех игроков на каждого (см. collectTransitiveTargets).
+  private readonly _transitiveTargets = new Set<number>();
+  private readonly _isTransitiveTarget = (sid: number): boolean =>
+    this._transitiveTargets.has(sid);
   /** terron: чьи хвосты рисуем коротко (пиратские десанты владельца). */
   private readonly _shortTrailScratch = new Set<number>();
+  // terron 15.10: владельцы достроенного штаба Пиратства — один проход за тик
+  // вместо hasUltimate (обход всех юнитов) на КАЖДУЮ лодку со следом.
+  private readonly _piracyOwnersScratch = new Set<number>();
+  // terron 15.10: кластеры союзов пишутся в одну карту на месте.
+  private readonly _allianceClusters = new Map<number, number>();
 
   // terron: скины пепла — «чей пепел» per tile: биты 0-11 smallID бомбившего,
   // биты 12-15 индекс скина (1..10, 0 = без узора). Ленивая аллокация при
@@ -154,21 +185,14 @@ export class GameView implements GameMap {
   // ТОЛЬКО на изменение, так что список короткий (замер: 5 из 521 в поздней
   // игре) — рендер по нему обновляет точечно вместо полной пересборки.
   private _changedUnitIds: number[] = [];
+  private _changedUnitIdsSpare: number[] = [];
   /** True until first populateFrame() — controls full-vs-delta tile upload. */
   private _firstPopulate = true;
 
   private _myPlayer: PlayerView | null = null;
 
   private unitGrid: UnitGrid;
-  private unitMotionPlans = new Map<
-    number,
-    {
-      planId: number;
-      startTick: number;
-      ticksPerStep: number;
-      path: Uint32Array;
-    }
-  >();
+  private unitMotionPlans = new Map<number, MotionPlanEntry>();
   private trainMotionPlans = new Map<number, TrainPlanState>();
   private trainUnitToEngine = new Map<number, number>();
 
@@ -318,19 +342,21 @@ export class GameView implements GameMap {
     }
     this.motionPlannedUnitIdsDirty = false;
 
+    // terron 15.10 телефоны: пишем по индексу и обрезаем в конце — `length = 0`
+    // освобождает буфер массива, и он выделялся заново на каждой пересборке.
     const out = this.motionPlannedUnitIdsCache;
-    out.length = 0;
-
+    let n = 0;
     for (const unitId of this.unitMotionPlans.keys()) {
-      out.push(unitId);
+      out[n++] = unitId;
     }
     for (const [engineId, plan] of this.trainMotionPlans) {
-      out.push(engineId);
+      out[n++] = engineId;
       for (let i = 0; i < plan.carUnitIds.length; i++) {
         const id = plan.carUnitIds[i] >>> 0;
-        if (id !== 0) out.push(id);
+        if (id !== 0) out[n++] = id;
       }
     }
+    out.length = n;
   }
 
   public motionPlannedUnitIds(): number[] {
@@ -344,6 +370,8 @@ export class GameView implements GameMap {
 
   public update(gu: GameUpdateViewData) {
     this.toDelete.forEach((id) => {
+      const gone = this._units.get(id);
+      if (gone !== undefined) this._unitsByType.get(gone.type())?.delete(id);
       this._units.delete(id);
       this._unitStates.delete(id);
     });
@@ -351,8 +379,10 @@ export class GameView implements GameMap {
 
     this.lastUpdate = gu;
 
-    this.updatedTiles = [];
-    this.updatedTerrainTiles = [];
+    // terron 14.10 ПАМЯТЬ: тот же массив, а не новый каждый ход (читают его
+    // синхронно в этом же ходе — populateFrame и syncTerrainDeltas).
+    this.updatedTiles.length = 0;
+    this.updatedTerrainTiles.length = 0;
     const packed = this.lastUpdate.packedTileUpdates;
     for (let i = 0; i + 1 < packed.length; i += 2) {
       const tile = packed[i];
@@ -472,6 +502,11 @@ export class GameView implements GameMap {
 
       if (existing !== undefined) {
         existing.applyUpdate(pu);
+      } else if (pu.smallID === undefined) {
+        // terron 15.10: дельта для игрока, которого мы не видели (первый полный
+        // снимок потерян). Собрать вид не из чего — ждём, исключение здесь
+        // оборвало бы обход остальных игроков тика.
+        return;
       } else {
         const player = new PlayerView(
           this,
@@ -527,7 +562,15 @@ export class GameView implements GameMap {
       // terron ПЕРФ (15.08): slice(-1) на массиве длины ≤1 — аллокация копии
       // ради ничего, а цикл идёт по ВСЕМ юнитам каждый тик. Гейт по длине даёт
       // тот же результат (потребители массив не мутируют, только читают).
-      if (unit.lastPos.length > 1) unit.lastPos = unit.lastPos.slice(-1);
+      // terron 14.10 ПАМЯТЬ: обрезаем НА МЕСТЕ, а не slice(-1) — копия на каждый
+      // движущийся юнит каждый ход. Ссылку на массив снаружи никто не держит
+      // (lastTile/lastTiles читают его в моменте), результат тот же: остаётся
+      // последняя позиция прошлого хода.
+      const lp = unit.lastPos;
+      if (lp.length > 1) {
+        lp[0] = lp[lp.length - 1];
+        lp.length = 1;
+      }
     }
     gu.updates[GameUpdateType.Unit].forEach((update) => {
       let unit = this._units.get(update.id);
@@ -564,6 +607,12 @@ export class GameView implements GameMap {
       } else {
         unit = new UnitView(this, update);
         this._units.set(update.id, unit);
+        let byType = this._unitsByType.get(unit.type());
+        if (byType === undefined) {
+          byType = new Map();
+          this._unitsByType.set(unit.type(), byType);
+        }
+        byType.set(update.id, unit);
         this._unitStates.set(update.id, unit.state);
         this.unitGrid.addUnit(unit);
         if (isStructure) this._structuresDirty = true;
@@ -619,6 +668,15 @@ export class GameView implements GameMap {
     // Trail update: walk active trail-type units and stamp/decay.
     this._trailIdsScratch.length = 0;
     this._shortTrailScratch.clear();
+    this._piracyOwnersScratch.clear();
+    for (const u of this._unitsByType.get(UnitType.Piracy)?.values() ?? []) {
+      if (
+        u.isActive() &&
+        !u.isUnderConstruction()
+      ) {
+        this._piracyOwnersScratch.add(u.owner().smallID());
+      }
+    }
     for (const u of this._units.values()) {
       // terron: ПИРАТСТВО — тихий десант (subState 4) следа чужим не оставляет.
       if (
@@ -636,7 +694,7 @@ export class GameView implements GameMap {
         if (
           u.type() === UnitType.TransportShip &&
           owner.isPlayer() &&
-          (owner as PlayerView).hasUltimate(UnitType.Piracy)
+          this._piracyOwnersScratch.has(owner.smallID())
         ) {
           this._shortTrailScratch.add(u.id());
         }
@@ -650,20 +708,35 @@ export class GameView implements GameMap {
 
     // Changed-tile delta refs (zero-copy: state field unused in live mode).
     this._changedTilesScratch.length = 0;
+    const pool = this._tilePairPool;
     for (let i = 0; i < this.updatedTiles.length; i++) {
-      this._changedTilesScratch.push({ ref: this.updatedTiles[i], state: 0 });
+      let pair = pool[i];
+      if (pair === undefined) {
+        pair = { ref: 0, state: 0 };
+        pool.push(pair);
+      }
+      pair.ref = this.updatedTiles[i];
+      pair.state = 0;
+      this._changedTilesScratch.push(pair);
     }
 
     // Names map — rebuilt every tick. Cheap (one entry per player, no big
     // arrays). Entry order is irrelevant for the renderer.
-    this._names.clear();
+    // terron 14.10 ПАМЯТЬ: записи живут между ходами и правятся на месте (пасс
+    // имён копирует числа в свои слоты, ссылок не держит). Раньше Map
+    // очищалась и заполнялась заново — объект на игрока + перестройка таблицы
+    // каждый ход. Набор игроков сменился (кто-то ушёл) — пересобираем целиком.
+    if (this._names.size > this._players.size) this._names.clear();
     for (const p of this._players.values()) {
-      this._names.set(p.id(), {
-        playerID: p.id(),
-        x: p.nameData?.x ?? 0,
-        y: p.nameData?.y ?? 0,
-        size: p.nameData?.size ?? 0,
-      });
+      const id = p.id();
+      let e = this._names.get(id);
+      if (e === undefined) {
+        e = { playerID: id, x: 0, y: 0, size: 0 };
+        this._names.set(id, e);
+      }
+      e.x = p.nameData?.x ?? 0;
+      e.y = p.nameData?.y ?? 0;
+      e.size = p.nameData?.size ?? 0;
     }
 
     // FrameEvents — clear arrays, then re-populate from this tick's updates.
@@ -679,8 +752,13 @@ export class GameView implements GameMap {
     f.tick = gu.tick;
     f.inSpawnPhase = this.startTick === null;
     f.railroadDirty = this.railroadCache.railroadDirty;
+    f.railroadDirtyRows = f.railroadDirty
+      ? this.railroadCache.takeDirtyRows()
+      : null;
     f.trailDirtyRowMin = this.trailManager.dirtyRowMin;
     f.trailDirtyRowMax = this.trailManager.dirtyRowMax;
+    f.trailDirtyRows =
+      f.trailDirtyRowMax >= 0 ? this.trailManager.takeDirtyRows() : null;
 
     // terron: скины пепла — грязные строки буфера «чей пепел» за тик(и).
     // Сброс после копирования в кадр (симметрично trail): ингест GL идёт
@@ -696,6 +774,11 @@ export class GameView implements GameMap {
     this._foDirtyRowMin = Infinity;
     this._foDirtyRowMax = -1;
 
+    if (this._myPlayer) {
+      this._myPlayer.collectTransitiveTargets(this._transitiveTargets);
+    } else {
+      this._transitiveTargets.clear();
+    }
     f.playerStatus = computePlayerStatus(this._playerStates, this._unitStates, {
       localPlayerSmallID: this._myPlayer?.smallID() ?? 0,
       localPlayerID: this._myPlayer?.id() ?? "",
@@ -703,8 +786,7 @@ export class GameView implements GameMap {
       tileState: this._map.tileStateBuffer(),
       tick: gu.tick,
       allianceDuration: this._config.allianceDuration(),
-      isTransitiveTarget: (sid) =>
-        this._myPlayer?.hasTransitiveTarget(sid) ?? false,
+      isTransitiveTarget: this._isTransitiveTarget,
     });
     // terron ПЕРФ (Р10.1): пересборка матрицы (1МБ fill) + кластеров — только
     // при смене союзов/эмбарго; потребитель (Upload) по этому же флагу гейтит
@@ -715,7 +797,10 @@ export class GameView implements GameMap {
       const rel = buildRelationMatrix(this._playerStates);
       f.relationMatrix = rel.matrix;
       f.relationSize = rel.size;
-      f.allianceClusters = computeAllianceClusters(this._playerStates);
+      f.allianceClusters = computeAllianceClusters(
+        this._playerStates,
+        this._allianceClusters,
+      );
     }
     f.nukeTelegraphs = extractNukeTelegraphs(
       this._unitStates,
@@ -731,8 +816,13 @@ export class GameView implements GameMap {
     f.structuresDirty = this._structuresDirty;
     // ⚠️ Отдаём сам массив: получатель читает его синхронно в этом же кадре.
     // Длину сбрасываем ЗДЕСЬ же — следующий тик копит заново.
-    f.changedUnitIds = this._changedUnitIds.slice();
+    // terron 14.10: два массива по очереди вместо копии на каждый ход —
+    // отданный читают в этом же ходе, а копим уже в другой.
+    const handed = this._changedUnitIds;
+    this._changedUnitIds = this._changedUnitIdsSpare;
     this._changedUnitIds.length = 0;
+    this._changedUnitIdsSpare = handed;
+    f.changedUnitIds = handed;
 
     // First populate: signal "full upload required" by nulling changedTiles.
     // uploadFrameData() treats null as "no delta info; do a full tile+trail
@@ -806,13 +896,27 @@ export class GameView implements GameMap {
   }
 
   private advanceMotionPlannedUnits(currentTick: Tick): void {
-    for (const [unitId, plan] of this.unitMotionPlans) {
+    // terron 14.10 ПАМЯТЬ: Map.forEach вместо `for (const [id, plan] of map)` —
+    // без массива-пары на каждый юнит с планом каждый ход. Удаление текущей
+    // записи внутри forEach безопасно; порядок обхода тот же.
+    this._motionTick = currentTick;
+    this.unitMotionPlans.forEach(this.advanceOnePlan);
+    this.advanceTrainMotionPlannedUnits(currentTick);
+  }
+
+  private _motionTick: Tick = 0;
+  private readonly advanceOnePlan = (
+    plan: MotionPlanEntry,
+    unitId: number,
+  ): void => {
+    const currentTick = this._motionTick;
+    {
       const unit = this._units.get(unitId);
       if (!unit || !unit.isActive()) {
         if (this.unitMotionPlans.delete(unitId)) {
           this.markMotionPlannedUnitIdsDirty();
         }
-        continue;
+        return;
       }
 
       const oldTile = unit.tile();
@@ -826,7 +930,10 @@ export class GameView implements GameMap {
       if (newTile !== oldTile) {
         unit.applyDerivedPosition(newTile);
         this.unitGrid.updateUnitCell(unit);
-        continue;
+        // terron 14.10: сдвиг по плану — тоже изменение для точечной
+        // перерисовки юнитов (UnitUpdate от ядра на него не приходит).
+        this._changedUnitIds.push(unitId);
+        return;
       }
 
       // Once a plan is past its final step, `newTile` remains clamped to the last path tile.
@@ -837,9 +944,7 @@ export class GameView implements GameMap {
         }
       }
     }
-
-    this.advanceTrainMotionPlannedUnits(currentTick);
-  }
+  };
 
   private clearTrainPlanForUnit(unitId: number): void {
     const engineId =
@@ -863,8 +968,37 @@ export class GameView implements GameMap {
     }
   }
 
+  // terron 15.10 телефоны: буфер «устаревших составов» общий, кольцевой буфер
+  // пройденных клеток — методами, а не двумя замыканиями на каждый состав за тик.
+  private readonly _staleEngineScratch: number[] = [];
+
+  private static trainPushUsed(plan: TrainPlanState, tile: TileRef): void {
+    const cap = plan.usedTilesBuf.length;
+    if (cap === 0) return;
+    if (plan.usedLen < cap) {
+      const idx = (plan.usedHead + plan.usedLen) % cap;
+      plan.usedTilesBuf[idx] = tile >>> 0;
+      plan.usedLen++;
+    } else {
+      plan.usedTilesBuf[plan.usedHead] = tile >>> 0;
+      plan.usedHead = (plan.usedHead + 1) % cap;
+      plan.usedLen = cap;
+    }
+  }
+
+  private static trainUsedGet(
+    plan: TrainPlanState,
+    index: number,
+  ): TileRef | null {
+    const cap = plan.usedTilesBuf.length;
+    if (index < 0 || index >= plan.usedLen || cap === 0) return null;
+    const idx = (plan.usedHead + index) % cap;
+    return plan.usedTilesBuf[idx] as TileRef;
+  }
+
   private advanceTrainMotionPlannedUnits(currentTick: Tick): void {
-    const staleEngineIds: number[] = [];
+    const staleEngineIds = this._staleEngineScratch;
+    staleEngineIds.length = 0;
     for (const [engineId, plan] of this.trainMotionPlans) {
       const engine = this._units.get(engineId);
       if (!engine || !engine.isActive()) {
@@ -879,26 +1013,6 @@ export class GameView implements GameMap {
 
       const path = plan.path;
       const lastIndex = path.length - 1;
-      const cap = plan.usedTilesBuf.length;
-
-      const pushUsed = (tile: TileRef) => {
-        if (cap === 0) return;
-        if (plan.usedLen < cap) {
-          const idx = (plan.usedHead + plan.usedLen) % cap;
-          plan.usedTilesBuf[idx] = tile >>> 0;
-          plan.usedLen++;
-        } else {
-          plan.usedTilesBuf[plan.usedHead] = tile >>> 0;
-          plan.usedHead = (plan.usedHead + 1) % cap;
-          plan.usedLen = cap;
-        }
-      };
-
-      const usedGet = (index: number): TileRef | null => {
-        if (index < 0 || index >= plan.usedLen || cap === 0) return null;
-        const idx = (plan.usedHead + index) % cap;
-        return plan.usedTilesBuf[idx] as TileRef;
-      };
 
       let didMove = false;
       for (let step = 0; step < steps; step++) {
@@ -907,7 +1021,7 @@ export class GameView implements GameMap {
           break;
         }
         for (let i = 0; i < plan.speed && cursor + i < path.length; i++) {
-          pushUsed(path[cursor + i] as TileRef);
+          GameView.trainPushUsed(plan, path[cursor + i] as TileRef);
         }
 
         plan.cursor = Math.min(lastIndex, cursor + plan.speed);
@@ -920,12 +1034,13 @@ export class GameView implements GameMap {
             continue;
           }
           const carTileIndex = (i + 1) * plan.spacing + 2;
-          const tile = usedGet(carTileIndex);
+          const tile = GameView.trainUsedGet(plan, carTileIndex);
           if (tile !== null) {
             const oldTile = car.tile();
             if (tile !== oldTile) {
               car.applyDerivedPosition(tile);
               this.unitGrid.updateUnitCell(car);
+              this._changedUnitIds.push(carId);
               didMove = true;
             }
           }
@@ -936,6 +1051,7 @@ export class GameView implements GameMap {
         if (newEngineTile !== oldEngineTile) {
           engine.applyDerivedPosition(newEngineTile);
           this.unitGrid.updateUnitCell(engine);
+          this._changedUnitIds.push(engineId);
           didMove = true;
         }
       }
@@ -1130,7 +1246,9 @@ export class GameView implements GameMap {
     const me = this._myPlayer;
     if (me === null) return true; // наблюдатель/реплей — тоже «все остальные»
     if (me === target) return false;
-    return !me.isOnSameTeam(target);
+    // 15.10 (решение владельца «союзнику показывать»): видят своя команда И
+    // союзники; скрытие — только от остальных.
+    return !me.isFriendly(target);
   }
 
   player(id: PlayerID): PlayerView {
@@ -1147,7 +1265,9 @@ export class GameView implements GameMap {
 
   playerBySmallID(id: number): PlayerView | TerraNullius {
     if (id === 0) {
-      return new TerraNulliusImpl();
+      // terron 14.10: один объект на всю игру — у ничейной земли нет состояния,
+      // а owner() ничейного тайла зовут на каждый тайл в сканах контроллеров.
+      return TERRA_NULLIUS;
     }
     const playerId = this.smallIDToID.get(id);
     if (playerId === undefined) {
@@ -1171,6 +1291,11 @@ export class GameView implements GameMap {
   }
   playerViews(): PlayerView[] {
     return Array.from(this._players.values());
+  }
+
+  /** terron 14.10: обход игроков без массива (горячие пути каждого хода). */
+  forEachPlayerView(fn: (p: PlayerView) => void): void {
+    for (const p of this._players.values()) fn(p);
   }
 
   owner(tile: TileRef): PlayerView | TerraNullius {
@@ -1403,9 +1528,9 @@ export class GameView implements GameMap {
     if (types.length === 0) {
       for (const u of this._units.values()) if (u.isActive()) out.push(u);
     } else if (types.length === 1) {
-      const t = types[0];
-      for (const u of this._units.values()) {
-        if (u.isActive() && u.type() === t) out.push(u);
+      const byType = this._unitsByType.get(types[0]);
+      if (byType !== undefined) {
+        for (const u of byType.values()) if (u.isActive()) out.push(u);
       }
     } else {
       const set = new Set(types);
@@ -1414,6 +1539,38 @@ export class GameView implements GameMap {
       }
     }
     return out;
+  }
+  /** Сумма уровней достроенных активных юнитов игрока по типу — без аллокаций. */
+  builtUnitLevelsOf(ownerSmallID: number, type: UnitType): number {
+    let sum = 0;
+    const byType = this._unitsByType.get(type);
+    if (byType === undefined) return 0;
+    for (const u of byType.values()) {
+      if (
+        u.isActive() &&
+        !u.isUnderConstruction() &&
+        u.owner().smallID() === ownerSmallID
+      ) {
+        sum += u.level();
+      }
+    }
+    return sum;
+  }
+
+  /** Есть ли у игрока достроенный активный юнит типа — без аллокаций. */
+  hasBuiltUnitOf(ownerSmallID: number, type: UnitType): boolean {
+    const byType = this._unitsByType.get(type);
+    if (byType === undefined) return false;
+    for (const u of byType.values()) {
+      if (
+        u.isActive() &&
+        !u.isUnderConstruction() &&
+        u.owner().smallID() === ownerSmallID
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
   unit(id: number): UnitView | undefined {
     return this._units.get(id);

@@ -4,7 +4,10 @@ import { fuelSpeedMult } from "../game/FuelSpeed";
 // КОМИССИЯ ЗА ПРОЛЁТ (airport.md §2.4): тик над территорией ЧУЖОГО живого
 // игрока → тот получает долю карго (карго тает). Центробанк (ульта)
 // освобождает самолёты владельца от комиссии. Спека: airport.md
-import { TERRON_AIRPLANE_TAX_PERMILLE } from "../configuration/TerronTuning";
+import {
+  airplaneCargoMult,
+  TERRON_AIRPLANE_TAX_PERMILLE,
+} from "../configuration/TerronTuning";
 import { recordEconomyGold } from "../game/EconomyLog";
 import { Execution, Game, Player, Unit, UnitType } from "../game/Game";
 import { TileRef } from "../game/GameMap";
@@ -102,7 +105,11 @@ export class AirplaneExecution implements Execution {
       this.path = step;
       this.idx = 0;
       // Карго считаем на старте: комиссия за пролёт будет таять отсюда.
-      this.cargo = this.mg.config().airplaneGold(this.distTiles, this.owner);
+      // terron 12.10: груз ×(уровень аэропорта-источника × редкость рейсов) —
+      // бортов меньше, золота столько же (TerronTuning, УРОВНИ АЭРОПОРТА).
+      this.cargo =
+        this.mg.config().airplaneGold(this.distTiles, this.owner) *
+        BigInt(airplaneCargoMult(this.srcAirport.level()));
 
       const motionPlan: MotionPlanRecord = {
         kind: "grid",
@@ -139,12 +146,17 @@ export class AirplaneExecution implements Execution {
       // Arrived — pay out. Foreign trade (like port↔port): BOTH the sender and
       // the destination owner receive the full gold (что осталось от карго
       // после комиссий за пролёт). Own→own: single payout.
-      const gold = this.cargo;
+      // terron 07.10: «Изгой» (Ленд-лиз) получает за торговлю с ДРУГИМИ меньше.
+      const foreign = dstOwner !== this.owner;
+      const gold = foreign
+        ? this.owner.tradeIncomeAfterSanctions(this.cargo)
+        : this.cargo;
       this.owner.addGold(gold, this.dstAirport.tile());
       recordEconomyGold(this.mg, this.owner, "airport", gold);
-      if (dstOwner !== this.owner) {
-        dstOwner.addGold(gold, this.dstAirport.tile());
-        recordEconomyGold(this.mg, dstOwner, "airport", gold);
+      if (foreign) {
+        const dstGold = dstOwner.tradeIncomeAfterSanctions(this.cargo);
+        dstOwner.addGold(dstGold, this.dstAirport.tile());
+        recordEconomyGold(this.mg, dstOwner, "airport", dstGold);
       }
       this.plane.delete(false);
       this.active = false;
@@ -183,6 +195,10 @@ export class AirplaneExecution implements Execution {
   // (зелёный «+N» у счётчика золота клиент покажет сам по дельте).
   private flushTax(): void {
     if (this.pendingTaxOwner !== null && this.pendingTax > 0n) {
+      // terron 07.10: транзит — тоже торговля; «Изгою» платят меньше.
+      this.pendingTax = this.pendingTaxOwner.tradeIncomeAfterSanctions(
+        this.pendingTax,
+      );
       this.pendingTaxOwner.addGold(this.pendingTax);
       recordEconomyGold(
         this.mg,

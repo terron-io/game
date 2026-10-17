@@ -2,13 +2,14 @@
 // начинает покрываться ПЛАВАЮЩИМИ хаотичными кругами размером с ядерный взрыв —
 // «вот эту страну сейчас разбомбит». Canvas-2D поверх карты (как
 // BunkerFireController). У обычной ядерки гост есть, у МИРВ не было. ULTIMATES.md
+import { EventBus } from "../../core/EventBus";
 import { Cell, UnitType } from "../../core/game/Game";
 import { GameView, PlayerView } from "../../core/game/GameView";
-import { EventBus } from "../../core/EventBus";
 import { Controller } from "../Controller";
 import { MouseMoveEvent, MouseOverEvent } from "../InputHandler";
 import { TransformHandler } from "../TransformHandler";
 import { UIState } from "../UIState";
+import { OverlaySurface } from "./OverlayCanvas";
 
 const BLAST_R_TILES = 22; // ~размер ядерного взрыва (MIRVWarhead outer ≈ 18)
 const DRIFT_TILES = 7; // амплитуда «плавания» круга (тайлы)
@@ -31,6 +32,7 @@ interface Anchor {
 }
 
 export class MirvPreviewController implements Controller {
+  private readonly surface = new OverlaySurface();
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private glCanvas: HTMLElement | null = null;
@@ -42,8 +44,6 @@ export class MirvPreviewController implements Controller {
   private anchors: Anchor[] = [];
   private lastSampleX = 0;
   private lastSampleY = 0;
-  private cssW = 0;
-  private cssH = 0;
 
   constructor(
     private readonly game: GameView,
@@ -139,23 +139,16 @@ export class MirvPreviewController implements Controller {
 
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const dpr = window.devicePixelRatio || 1;
-    if (this.cssW !== w || this.cssH !== h) {
-      this.cssW = w;
-      this.cssH = h;
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-    }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
 
     // Цель под курсором: слот МИРВ армирован + наведён на ЧУЖУЮ страну.
     const reset = () => {
       this.targetSmallID = null;
       this.anchors = [];
     };
-    if (this.uiState.ghostStructure !== UnitType.MIRV || this.cursorX < 0) {
-      reset();
+    const armed =
+      this.uiState.ghostStructure === UnitType.MIRV && this.cursorX >= 0;
+    if (!this.surface.prepare(canvas, ctx, armed)) {
+      if (this.targetSmallID !== null || this.anchors.length > 0) reset();
       return;
     }
     const cell = this.transformHandler.screenToWorldCoordinates(

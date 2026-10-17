@@ -3,10 +3,23 @@ import { customElement, state } from "lit/decorators.js";
 import { isLoggedIn } from "../Auth";
 import { navPath } from "../Navigation";
 import { Host } from "../PlatformHost";
+import {
+  GUEST_PROGRESS_EVENT,
+  guestProgressNow,
+  loadGuestProgress,
+  shouldNudgeGuest,
+} from "../GuestProgress";
 import { hasReferral } from "../Referral";
 import { L, translateText } from "../Utils";
-import { brandLogo } from "./ui/brandLogo";
+import {
+  payPacks,
+  refreshWallet,
+  startWalletStore,
+  WALLET_EVENT,
+} from "../WalletStore";
 import { NavNotificationsController } from "./NavNotificationsController";
+import { navBalance } from "./ui/navBalance";
+import { brandLogo } from "./ui/brandLogo";
 
 @customElement("desktop-nav-bar")
 export class DesktopNavBar extends LitElement {
@@ -39,9 +52,9 @@ export class DesktopNavBar extends LitElement {
     window.addEventListener("terron-auth-changed", this._onAuthChanged);
     window.addEventListener("gp-login-pending", this._onLoginPending);
     window.addEventListener("gp-login-done", this._onLoginDone);
-    void isLoggedIn().then((v) => {
-      this.loggedIn = v;
-    });
+    window.addEventListener(WALLET_EVENT, this._onNavPaths);
+    window.addEventListener(GUEST_PROGRESS_EVENT, this._onNavPaths);
+    void isLoggedIn().then((v) => this.applyLogin(v));
 
     const current = window.currentPageId;
     if (current) {
@@ -60,13 +73,25 @@ export class DesktopNavBar extends LitElement {
     window.removeEventListener("terron-auth-changed", this._onAuthChanged);
     window.removeEventListener("gp-login-pending", this._onLoginPending);
     window.removeEventListener("gp-login-done", this._onLoginDone);
+    window.removeEventListener(WALLET_EVENT, this._onNavPaths);
+    window.removeEventListener(GUEST_PROGRESS_EVENT, this._onNavPaths);
+  }
+
+  /** terron 08.10: вошёл — баланс в шапке; гость — сколько матчей не сохранено. */
+  private applyLogin(v: boolean): void {
+    this.loggedIn = v;
+    if (v) {
+      startWalletStore();
+      void refreshWallet();
+      void payPacks(); // признак «первое пополнение ×2» для «+»
+    } else {
+      void loadGuestProgress();
+    }
   }
 
   // Вход через площадку не перезагружает страницу — состояние перечитываем.
   private _onAuthChanged = () => {
-    void isLoggedIn().then((v) => {
-      this.loggedIn = v;
-    });
+    void isLoggedIn().then((v) => this.applyLogin(v));
   };
 
   private _onShowPage = (e: Event) => {
@@ -237,6 +262,7 @@ export class DesktopNavBar extends LitElement {
               />
             </svg>
           </a>
+          ${this.loggedIn ? navBalance() : ""}
           <!-- Залогинен → «Досье» (свой профиль); гость → «Вход» (аккаунт-модалка) -->
           <a
             href=${navPath(this.loggedIn ? "page-profile" : "page-account")}
@@ -261,6 +287,19 @@ export class DesktopNavBar extends LitElement {
                 >${translateText("main.signup_bonus_short")}</span
               >`
             : ""}
+          ${!this.loggedIn && shouldNudgeGuest(guestProgressNow())
+              ? html`<span
+                  class="nav-guest-unsaved block text-center font-bold text-xs leading-none mt-0.5"
+                  title=${L(
+                    "Матчи гостя живут только в этом браузере. Войди — они перенесутся в аккаунт.",
+                    "Guest matches live only in this browser. Sign in to move them to your account.",
+                  )}
+                  >${L(
+                    `не сохранено матчей: ${guestProgressNow()!.games}`,
+                    `unsaved matches: ${guestProgressNow()!.games}`,
+                  )}</span
+                >`
+              : ""}
         </div>
       </nav>
     `;

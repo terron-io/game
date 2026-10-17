@@ -57,6 +57,22 @@ export class GameRightSidebar extends LitElement implements Controller {
 
   @state()
   private isFullscreen: boolean = false;
+  /**
+   * terron 15.10 вечер (тестер: «адресная строка занимает слишком много», кнопку ⤢ не
+   * заметил; владелец: «мигай фулскрином слегка, когда заходят»): на таче
+   * кнопка полноэкранного режима пару раз мягко пульсирует на входе в матч.
+   * Нажал хоть раз за сессию — больше не мигает.
+   */
+  private fsHint: boolean = (() => {
+    try {
+      return (
+        window.matchMedia?.("(pointer: coarse)").matches === true &&
+        sessionStorage.getItem("terron_fs_hinted") !== "1"
+      );
+    } catch {
+      return false;
+    }
+  })();
 
   // Заряд устройства — показываем в правом меню у таймера НА ЛЮБОМ устройстве, где
   // есть батарея (веб + приложение). В приложении системную строку прячем, так
@@ -294,19 +310,46 @@ export class GameRightSidebar extends LitElement implements Controller {
         </div>
 
         ${document.fullscreenEnabled && !this.isNativeApp()
-          ? html`<div
-              class="cursor-pointer p-1.5 -my-1.5"
-              @click=${this.onFullscreenButtonClick}
-            >
-              <img
-                src=${this.isFullscreen ? exitFullscreenIcon : fullscreenIcon}
-                alt=${this.isFullscreen
-                  ? translateText("fullscreen.exit")
-                  : translateText("fullscreen.enter")}
-                width="20"
-                height="20"
-              />
-            </div>`
+          ? html`<style>
+                @keyframes terronFsPulse {
+                  0%,
+                  100% {
+                    transform: scale(1);
+                    filter: none;
+                  }
+                  50% {
+                    transform: scale(1.22);
+                    filter: drop-shadow(0 0 5px rgba(255, 220, 120, 0.9));
+                  }
+                }
+                .terron-fs-hint img {
+                  animation: terronFsPulse 1.1s ease-in-out 0.8s 4;
+                }
+              </style>
+              <div
+                class="cursor-pointer p-1.5 -my-1.5 ${this.fsHint &&
+                !this.isFullscreen
+                  ? "terron-fs-hint"
+                  : ""}"
+                @click=${() => {
+                  this.fsHint = false;
+                  try {
+                    sessionStorage.setItem("terron_fs_hinted", "1");
+                  } catch {
+                    /* приватный режим — не беда */
+                  }
+                  this.onFullscreenButtonClick();
+                }}
+              >
+                <img
+                  src=${this.isFullscreen ? exitFullscreenIcon : fullscreenIcon}
+                  alt=${this.isFullscreen
+                    ? translateText("fullscreen.exit")
+                    : translateText("fullscreen.enter")}
+                  width="20"
+                  height="20"
+                />
+              </div>`
           : ""}
 
         <div

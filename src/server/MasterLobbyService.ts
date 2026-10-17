@@ -1,5 +1,6 @@
 import { Worker } from "cluster";
 import winston from "winston";
+import { goldenNoNukesAt, isNoNukesConfig } from "../client/GoldenNoNukes";
 import {
   eveningVariantAt,
   nextDiamondMatchAt,
@@ -10,13 +11,13 @@ import {
 } from "../core/configuration/TerronTuning";
 import { PublicGameInfo, PublicGameType } from "../core/Schemas";
 import { generateID } from "../core/Util";
+import { goldenAvoidingOverflow, slotAfterEarlyStart } from "./EventOverflow";
 import {
   MasterCreateGame,
   MasterLobbiesBroadcast,
   MasterUpdateGame,
   WorkerMessageSchema,
 } from "./IPCBridgeSchema";
-import { goldenAvoidingOverflow, slotAfterEarlyStart } from "./EventOverflow";
 import { logger } from "./Logger";
 import { MapPlaylist } from "./MapPlaylist";
 import { startPolling } from "./PollingLoop";
@@ -292,7 +293,8 @@ export class MasterLobbyService {
       });
       return;
     }
-    if (lobby.startsAt !== undefined) this.lastEventSlot.set(type, lobby.startsAt);
+    if (lobby.startsAt !== undefined)
+      this.lastEventSlot.set(type, lobby.startsAt);
     // Пустое лобби на просроченном слоте просит новую карту — отдаём её вместе
     // с новым временем (иначе воркер сам поставит now + отсчёт лобби, как карусели).
     const wantsRotation =
@@ -307,10 +309,14 @@ export class MasterLobbyService {
     // terron 26.09: ВЕЧЕРНИЙ АЛМАЗНЫЙ — вариант (командный/соло/обычный) задаёт
     // слот. Пустое лобби, собранное под другой вариант (сменилось расписание
     // или слот ушёл вперёд), пересобираем под текущий.
+    // terron 06.10: то же для золотого без ядерок (слот :30, client/GoldenNoNukes).
     const variantMismatch =
-      type === "diamond" &&
       lobby.numClients === 0 &&
-      (lobby.gameConfig?.eventEvening ?? null) !== eveningVariantAt(eventAt);
+      ((type === "diamond" &&
+        (lobby.gameConfig?.eventEvening ?? null) !==
+          eveningVariantAt(eventAt)) ||
+        (type === "golden" &&
+          isNoNukesConfig(lobby.gameConfig) !== goldenNoNukesAt(eventAt)));
     if (lobby.startsAt === eventAt && !wantsRotation && !variantMismatch) {
       return;
     }

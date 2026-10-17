@@ -1,6 +1,7 @@
 // terron: авиация — поведение аэропорта (аналог PortExecution). Периодически отправляет
 // самолёт-транзит в ДРУГОЙ свой аэропорт (проверка экономики). Транзит на чужие аэропорты +
 // комиссия за пролёт + ПВО — следующие фазы. Спека: airport.md
+import { TERRON_AIRPORT_FLIGHT_RARITY } from "../configuration/TerronTuning";
 import { Execution, Game, Unit, UnitType } from "../game/Game";
 import { PseudoRandom } from "../PseudoRandom";
 import { AirplaneExecution } from "./AirplaneExecution";
@@ -8,7 +9,9 @@ import { TrainStationExecution } from "./TrainStationExecution";
 
 // Вероятность отправки = 1/DISPATCH_ONE_IN за один 10-тиковый чек (при наличии назначений).
 // 18 = ещё вдвое реже прежних 9 (по просьбе владельца — меньше бортов). Спека: airport.md
-const DISPATCH_ONE_IN = 18;
+// terron 12.10: ещё ×TERRON_AIRPORT_FLIGHT_RARITY реже — груз во столько же раз
+// больше (AirplaneExecution), золото то же, бортов в небе меньше.
+const DISPATCH_ONE_IN = 18 * TERRON_AIRPORT_FLIGHT_RARITY;
 // Случайная задержка вылета 2–7 сек (10 тиков/сек), чтобы борта не уходили синхронно.
 const DISPATCH_DELAY_MIN_TICKS = 20;
 const DISPATCH_DELAY_MAX_TICKS = 70;
@@ -50,7 +53,8 @@ export class AirportExecution implements Execution {
     const frontTime = this.airport.missileTimerQueue()[0];
     if (frontTime !== undefined) {
       const cooldown =
-        this.mg.config().AirportDroneCooldown() - (this.mg.ticks() - frontTime);
+        this.mg.config().AirportDroneCooldown(this.airport.level()) -
+        (this.mg.ticks() - frontTime);
       if (cooldown <= 0) {
         this.airport.reloadMissile();
       }

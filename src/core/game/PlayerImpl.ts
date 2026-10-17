@@ -9,7 +9,13 @@ import {
   TERRON_GREENS_DEBUFF_STEP,
   TERRON_GREENS_DEBUFF_TICKS,
   TERRON_INDUSTRIAL_TICKS,
+  TERRON_LENDLEASE_INSTALLMENT_PERIOD_TICKS,
+  TERRON_LENDLEASE_INSTALLMENTS,
+  TERRON_LENDLEASE_NO_REPEAT,
   TERRON_OILRIG_MAX_DIST_FROM_OWN,
+  TERRON_OUTCAST_LEVEL_TICKS,
+  TERRON_OUTCAST_TICKS,
+  TERRON_OUTCAST_TRADE_CUT_PCT_PER_LEVEL,
   TERRON_PACT_RECAST_COOLDOWN_TICKS,
   TERRON_PIRACY_SHIP_COOLDOWN_TICKS,
   TERRON_RAILGUN_SNAP,
@@ -21,6 +27,7 @@ import {
   TERRON_TRAINS_TARGET_SNAP,
   TERRON_TRUCE_COOLDOWN_TICKS,
 } from "../configuration/TerronTuning";
+import { airportLandsTroops, airportLaunchesDrones } from "./AirportLevels";
 import { AttackImpl } from "./AttackImpl";
 import { economySnapshot } from "./EconomyLog";
 import {
@@ -32,6 +39,7 @@ import {
   Attack,
   BuildableUnit,
   CAST_UNLOCKED_BY,
+  castI18nKey,
   Cell,
   ColoredTeams,
   Embargo,
@@ -39,6 +47,8 @@ import {
   GameMode,
   Gold,
   isBuildableType,
+  lendLeasePool,
+  MessageType,
   MutableAlliance,
   Nukes,
   Player,
@@ -49,6 +59,7 @@ import {
   PlayerProfile,
   PlayerType,
   Relation,
+  stealableCasts,
   Structures,
   Team,
   TerraNukes,
@@ -65,6 +76,7 @@ import {
 } from "./Game";
 import { GameImpl } from "./GameImpl";
 import { andFN, manhattanDistFN, TileRef } from "./GameMap";
+import { bfsInto } from "./TileScratch";
 import { diffPlayerUpdate } from "./GameUpdateUtils";
 import {
   AllianceView,
@@ -78,6 +90,9 @@ import {
   canBuildTransportShip,
 } from "./TransportShipUtils";
 import { UnitImpl } from "./UnitImpl";
+
+/** terron 07.10: сколько тиков потраченный украденный каст ещё «свой» (см. _stolenGraceCast). */
+const STOLEN_CAST_GRACE_TICKS = 20;
 
 interface Target {
   tick: Tick;
@@ -95,6 +110,49 @@ class Donation {
 // в список владельца (растёт на каждый push, значит монотонен вдоль `_units`).
 let listSeqCounter = 0;
 const EMPTY_UNITS: readonly Unit[] = Object.freeze([]) as readonly Unit[];
+// terron 14.10 ПАМЯТЬ: общий пустой набор для activeAirborne* — у подавляющего
+// большинства игроков плацдармов нет, а зовётся это на каждом пересчёте анклавов.
+// Направления shoreReachableNeighbors: верх, низ, лево, право.
+const SHORE_DX = [0, 0, -1, 1];
+const SHORE_DY = [-1, 1, 0, 0];
+const EMPTY_TILES: ReadonlySet<TileRef> = new Set<TileRef>();
+// terron 14.10 ПАМЯТЬ: общие пустые значения для toFullUpdate. Обновление
+// сравнивается по СОДЕРЖИМОМУ (GameUpdateUtils) и в воркере не мутируется —
+// в интерфейс уходит копией через postMessage, — так что одно пустое значение
+// на всех безопасно и экономит по массиву на поле каждого игрока каждый ход.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const EMPTY_ARR: any[] = Object.freeze([]) as unknown as any[];
+const EMPTY_STR_SET: Set<string> = new Set<string>();
+
+// terron 15.10 iOS: общие пустые значения НЕ уходят в postMessage. В одном
+// сообщении воркера один и тот же объект встречался десятки раз (у каждого
+// игрока), а копирование WebKit на iOS путает такие повторные ссылки: в
+// targets приезжал Set эмбарго (`targets.slice is not a function`), в allies —
+// undefined. Падало создание PlayerView, обход игроков тика обрывался, и
+// дальше ломался каждый тик (render_tick_error у 6 сессий iOS за час после
+// выката 14.10). Внутри воркера пустышки остаются общими (сравнение диффа по
+// содержимому), наружу — свежие: их мало, поле едет только при изменении.
+// terron 15.10 ПАМЯТЬ: показания Реваншизма у игрока без монумента — одни нули,
+// поля читаются сразу в toFullUpdate, общий объект безопасен.
+const REV_READOUT_ZERO = Object.freeze({
+  revanchismLevel: 0,
+  revanchismSlowPct: 0,
+  revanchismLostPct: 0,
+});
+
+function detachSharedEmpties(u: PlayerUpdate): PlayerUpdate {
+  if (u.outgoingAllianceRequests === EMPTY_ARR) u.outgoingAllianceRequests = [];
+  if (u.allies === EMPTY_ARR) u.allies = [];
+  if (u.embargoes === EMPTY_STR_SET) u.embargoes = new Set<string>();
+  if (u.targets === EMPTY_ARR) u.targets = [];
+  if (u.outgoingAttacks === EMPTY_ARR) u.outgoingAttacks = [];
+  if (u.incomingAttacks === EMPTY_ARR) u.incomingAttacks = [];
+  if (u.alliances === EMPTY_ARR) u.alliances = [];
+  if (u.airborneBeachheads === EMPTY_ARR) u.airborneBeachheads = [];
+  if (u.stolenCasts === EMPTY_ARR) u.stolenCasts = [];
+  if (u.outgoingEmojis === EMPTY_ARR) u.outgoingEmojis = [];
+  return u;
+}
 
 export class PlayerImpl implements Player {
   public _lastTileChange: number = 0;
@@ -109,6 +167,12 @@ export class PlayerImpl implements Player {
   private embargoes = new Map<PlayerID, Embargo>();
 
   public _borderTiles: Set<TileRef> = new Set();
+  // terron 15.10: растёт при каждой смене состава/порядка _borderTiles (ведёт
+  // GameImpl). Одинаковое число = тот же набор в том же порядке.
+  public _borderVersion = 0;
+  borderVersion(): number {
+    return this._borderVersion;
+  }
 
   public _units: Unit[] = [];
   // terron 04.09 ПЕРФ: ИНДЕКС ЮНИТОВ ПО ТИПУ. `units(тип)` раньше обходил ВСЕ
@@ -203,7 +267,37 @@ export class PlayerImpl implements Player {
   // (пуск МИРВ/каст Раскола) остаётся по СВОЕМУ выбору (_ultimateChoice). 2 здания
   // = 2 пассивки. Обычно 1-3 элемента → скан дёшев. Поддержка: buildUnit +
   // UnitImpl.setOwner/delete (track/untrack). new-units/ULTIMATES.md
-  private readonly _ultBuildings = new Set<Unit>();
+  // terron 15.10 ПАМЯТЬ: массив, а не Set — hasUltimate зовут по нескольку
+  // раз на КАЖДЫЙ захваченный тайл (attackLogic), а for..of по Set заводил
+  // объект-итератор на каждый вызов. Копий у игрока единицы — indexOf дёшев.
+  private readonly _ultBuildings: Unit[] = [];
+  // terron 07.10: ПРОМЫШЛЕННЫЙ ШПИОНАЖ — украденная «Шпионом» активка: ОДИН
+  // заряд на одно бесплатное применение (решение владельца 07.10: «ворую за 5кк,
+  // могу использовать, и снова могу воровать»). У Терраформинга крадутся все три
+  // ракеты, но заряд один — любая из них его тратит. Пока заряд не потрачен,
+  // красть снова нельзя: слот ульты показывает украденное вместо «Шпиона».
+  // Порядок вставки = порядок кастов ульты, первый — слотовый.
+  private readonly _stolenCasts = new Set<UnitType>();
+  // Только что потраченный заряд: исполнитель каста сам перепроверяет canBuild
+  // на своём тике, поэтому применённый каст остаётся бесплатным и доступным
+  // ещё STOLEN_CAST_GRACE_TICKS после списания заряда.
+  private _stolenGraceCast: UnitType | null = null;
+  private _stolenGraceUntil: Tick = -1;
+  // terron 07.10: ЛЕНД-ЛИЗ. Чей заряд лежит в _stolenCasts (шпион / поставка).
+  private _stolenSource: UnitType | null = null;
+  // Рассрочка зданий: по записи на постройку/апгрейд. Долг живёт и после
+  // сноса здания (должен ты кредитору, а не зданию).
+  private readonly _debts: {
+    unitId: number;
+    part: Gold;
+    left: number;
+    nextTick: Tick;
+  }[] = [];
+  // «Изгой» с этого тика (−1 — никогда); и что мы последним разослали клиентам.
+  private _outcastSince: Tick = -1;
+  private _outcastSynced = false;
+  // Последние поставки (новая не повторяет ни одну из них).
+  private readonly _lendLeaseRecent: UnitType[] = [];
   // terron: ПИРАТСТВО — тик последней покупки пиратской лодки (перезарядка).
   private _lastPirateShipTick: number | null = null;
   // terron: ГОРДОСТЬ — тик последнего перемирия (кулдаун каста).
@@ -332,19 +426,267 @@ export class PlayerImpl implements Player {
   /** terron 04.09 ПЕРФ: есть ли у игрока хоть одно ульт-здание (своё или
    *  захваченное) — гейт для обходов, которым нужны только ульты. */
   hasUltBuildings(): boolean {
-    return this._ultBuildings.size > 0;
+    return this._ultBuildings.length > 0;
   }
   trackUltBuilding(u: Unit): void {
-    this._ultBuildings.add(u);
+    if (!this._ultBuildings.includes(u)) this._ultBuildings.push(u);
   }
   untrackUltBuilding(u: Unit): void {
-    this._ultBuildings.delete(u);
+    const i = this._ultBuildings.indexOf(u);
+    if (i >= 0) this._ultBuildings.splice(i, 1);
+  }
+
+  stolenCasts(): UnitType[] {
+    return [...this._stolenCasts];
+  }
+
+  /** Украсть активки ульты `building` в заряд; вернуть украденное ([] — нечего). */
+  stealCasts(building: UnitType): UnitType[] {
+    if (this.chargeHeld()) return [];
+    this._stolenCasts.clear(); // мёртвый заряд (источник потерян) не держит слот
+    const casts = stealableCasts(building);
+    for (const t of casts) this._stolenCasts.add(t);
+    if (casts.length > 0) this._stolenSource = UnitType.Espionage;
+    return casts;
+  }
+
+  /** Можно ли сейчас украсть у цели: заряд пуст, у цели есть крадомая активка. */
+  canStealFrom(target: Player): boolean {
+    if (this.chargeHeld()) return false;
+    const choice = target.ultimateChoice();
+    if (choice === null || choice === this._ultimateChoice) return false;
+    return stealableCasts(choice).length > 0;
+  }
+
+  /** Своя активка: здание выбранной ульты, которое её открывает, живо. */
+  private ownCastAvailable(cast: UnitType): boolean {
+    const unlock = CAST_UNLOCKED_BY[cast];
+    if (unlock === undefined) return true;
+    return (
+      this._ultimateChoice === unlock.building &&
+      this.hasUltimate(unlock.building)
+    );
+  }
+
+  /**
+   * Каст идёт ЗА СЧЁТ украденного заряда (а значит бесплатно): своей такой
+   * активки нет, а заряд есть и штаб шпионажа жив — или заряд только что
+   * потрачен именно на этот каст.
+   */
+  castViaStolen(cast: UnitType): boolean {
+    if (CAST_UNLOCKED_BY[cast] === undefined) return false;
+    if (this.ownCastAvailable(cast)) return false;
+    if (this._stolenCasts.has(cast) && this.chargeSourceAlive()) {
+      return true;
+    }
+    return (
+      this._stolenGraceCast === cast &&
+      this.mg.ticks() <= this._stolenGraceUntil
+    );
+  }
+
+  /**
+   * terron 13.10: заряд занят, только пока жив его источник. Захваченный и
+   * потерянный штаб Ленд-лиза оставлял поставку, которую нельзя применить, —
+   * и «Шпион» навсегда упирался в «заряд не пуст».
+   */
+  private chargeHeld(): boolean {
+    return this._stolenCasts.size > 0 && this.chargeSourceAlive();
+  }
+
+  /** Заряд работает, пока жив его источник: штаб шпионажа или Ленд-лиз. */
+  private chargeSourceAlive(): boolean {
+    if (this._stolenSource === UnitType.LendLease) {
+      return this.lendLeaseActive();
+    }
+    return this.hasUltimate(UnitType.Espionage);
+  }
+
+  stolenSource(): UnitType | null {
+    return this._stolenSource;
+  }
+
+  receiveLendLease(cast: UnitType): boolean {
+    if (this._stolenCasts.size > 0) return false;
+    this._stolenCasts.add(cast);
+    this._stolenSource = UnitType.LendLease;
+    return true;
+  }
+
+  // ── terron 07.10: ЛЕНД-ЛИЗ (new-units/LENDLEASE.md) ─────────────────────
+  lendLeaseActive(): boolean {
+    return this.hasUltimate(UnitType.LendLease) && this.outcastLevel() === 0;
+  }
+
+  /** Здания и их апгрейды — в рассрочку; всё остальное платится сразу. */
+  private paysByInstallments(type: UnitType): boolean {
+    // Сам штаб — сразу и целиком: в рассрочку берут то, что строят ПОД ульту.
+    return (
+      type !== UnitType.LendLease &&
+      Structures.has(type) &&
+      this.lendLeaseActive()
+    );
+  }
+
+  /**
+   * Хватает ли денег. Бесплатное (десант, лодка) доступно всегда: при долге
+   * ленд-лиза баланс отрицательный, и «0 < минус» запрещал высадку — матч
+   * нельзя было доиграть (бета 11.10).
+   */
+  private canAfford(type: UnitType, cost: Gold): boolean {
+    const upfront = this.upfrontCost(type, cost);
+    return upfront <= 0n || this._gold >= upfront;
+  }
+
+  upfrontCost(type: UnitType, cost: Gold): Gold {
+    if (!this.paysByInstallments(type)) return cost;
+    const n = BigInt(TERRON_LENDLEASE_INSTALLMENTS);
+    return cost - (cost / n) * (n - 1n);
+  }
+
+  /** Списать цену постройки/апгрейда: сразу или первым взносом рассрочки. */
+  private payBuildCost(type: UnitType, cost: Gold, unitId: number): void {
+    const upfront = this.upfrontCost(type, cost);
+    this.removeGold(upfront);
+    if (upfront === cost) return;
+    this._debts.push({
+      unitId,
+      part: cost / BigInt(TERRON_LENDLEASE_INSTALLMENTS),
+      left: TERRON_LENDLEASE_INSTALLMENTS - 1,
+      nextTick: this.mg.ticks() + TERRON_LENDLEASE_INSTALLMENT_PERIOD_TICKS,
+    });
+  }
+
+  debtLeft(): Gold {
+    let sum = 0n;
+    for (const d of this._debts) sum += d.part * BigInt(d.left);
+    return sum;
+  }
+
+  isUnitArrested(unitId: number): boolean {
+    if (this._outcastSince < 0 || this._debts.length === 0) return false;
+    if (this.outcastLevel() === 0) return false;
+    return this._debts.some((d) => d.unitId === unitId);
+  }
+
+  outcastLevel(): number {
+    if (this._outcastSince < 0) return 0;
+    const elapsed = this.mg.ticks() - this._outcastSince;
+    if (elapsed >= TERRON_OUTCAST_TICKS) return 0;
+    return (
+      Math.ceil(TERRON_OUTCAST_TICKS / TERRON_OUTCAST_LEVEL_TICKS) -
+      Math.floor(elapsed / TERRON_OUTCAST_LEVEL_TICKS)
+    );
+  }
+
+  outcastRemainingTicks(): number {
+    if (this._outcastSince < 0) return 0;
+    return Math.max(
+      0,
+      TERRON_OUTCAST_TICKS - (this.mg.ticks() - this._outcastSince),
+    );
+  }
+
+  tradeIncomeAfterSanctions(gold: Gold): Gold {
+    const lvl = this.outcastLevel();
+    if (lvl === 0 || gold <= 0n) return gold;
+    const keep = 100 - lvl * TERRON_OUTCAST_TRADE_CUT_PCT_PER_LEVEL;
+    return (gold * BigInt(Math.max(0, keep))) / 100n;
+  }
+
+  /** Разослать клиентам «недострой» зданий с долгом (арест / его снятие). */
+  private syncDebtedUnits(ids: Iterable<number>): void {
+    const want = new Set(ids);
+    if (want.size === 0) return;
+    for (const u of this._units) {
+      if (want.has(u.id())) this.mg.addUpdate(u.toUpdate());
+    }
+  }
+
+  tickLendLease(): void {
+    const now = this.mg.ticks();
+    // 1. Платежи рассрочки. Списываем всегда — в минус можно.
+    if (this._debts.length > 0) {
+      const cleared: number[] = [];
+      for (let i = this._debts.length - 1; i >= 0; i--) {
+        const d = this._debts[i];
+        if (d.nextTick > now) continue;
+        this._gold -= d.part;
+        d.left--;
+        d.nextTick += TERRON_LENDLEASE_INSTALLMENT_PERIOD_TICKS;
+        if (d.left <= 0) {
+          this._debts.splice(i, 1);
+          if (!this._debts.some((x) => x.unitId === d.unitId)) {
+            cleared.push(d.unitId);
+          }
+        }
+      }
+      // Погашенное здание «Изгоя» выходит из-под ареста прямо сейчас.
+      if (cleared.length > 0 && this.outcastLevel() > 0) {
+        this.syncDebtedUnits(cleared);
+      }
+    }
+    // 2. Смена статуса «Изгоя» — клиентам разослать арест или его снятие.
+    const outcast = this.outcastLevel() > 0;
+    if (outcast !== this._outcastSynced) {
+      this._outcastSynced = outcast;
+      this.syncDebtedUnits(this._debts.map((d) => d.unitId));
+    }
+    // 3. Новая поставка в пустой заряд (после траты — когда истечёт окно, в
+    // котором исполнитель применённого каста ещё перепроверяет его).
+    if (
+      this._stolenCasts.size === 0 &&
+      now > this._stolenGraceUntil &&
+      this.lendLeaseActive()
+    ) {
+      const all = lendLeasePool((t) => this.mg.config().isUnitDisabled(t));
+      // Без повторов из последних поставок («А Б А» нельзя). Если пул так мал,
+      // что без них пусто, — берём из всего (лучше повтор, чем пустой слот).
+      const fresh = all.filter((t) => !this._lendLeaseRecent.includes(t));
+      const pool = fresh.length > 0 ? fresh : all;
+      if (pool.length > 0) {
+        const rnd = new PseudoRandom(simpleHash(this.id()) + now * 7919);
+        const cast = pool[rnd.nextInt(0, pool.length)];
+        this.receiveLendLease(cast);
+        this._lendLeaseRecent.push(cast);
+        if (this._lendLeaseRecent.length > TERRON_LENDLEASE_NO_REPEAT) {
+          this._lendLeaseRecent.shift();
+        }
+        this.mg.displayMessage(
+          "events_display.lend_lease_delivered",
+          MessageType.CAPTURED_ENEMY_UNIT,
+          this.id(),
+          undefined,
+          { unit: castI18nKey(cast) },
+        );
+      }
+    }
+  }
+
+  /** Потратить заряд на применение `cast`. false — каст был своим. */
+  consumeStolenCast(cast: UnitType): boolean {
+    if (!this.castViaStolen(cast)) return false;
+    this._stolenCasts.clear();
+    this._stolenGraceCast = cast;
+    this._stolenGraceUntil = this.mg.ticks() + STOLEN_CAST_GRACE_TICKS;
+    return true;
+  }
+
+  /**
+   * Доступна ли активка `cast` прямо сейчас: своя (здание выбранной ульты живо)
+   * или украденная (заряд + живой штаб шпионажа). Касты, которые ульты
+   * не открывают, этим не гейтятся — вернём true.
+   */
+  castAvailable(cast: UnitType): boolean {
+    return this.ownCastAvailable(cast) || this.castViaStolen(cast);
   }
 
   // Владею ли живым ДОСТРОЕННЫМ ульт-зданием этого типа (для ПАССИВОК; захваченные
   // считаются). Активка-гейты (МИРВ/Раскол) дополнительно требуют _ultimateChoice.
   hasUltimate(unitType: UnitType): boolean {
-    for (const b of this._ultBuildings) {
+    const ub = this._ultBuildings;
+    for (let ui = 0; ui < ub.length; ui++) {
+      const b = ub[ui];
       if (
         b.type() === unitType &&
         b.owner() === this &&
@@ -362,7 +704,9 @@ export class PlayerImpl implements Player {
   // роста (2+N), и для десятины (×0.9^N) — числа обязаны быть ОДНИМ и тем же.
   ultimateCount(unitType: UnitType): number {
     let n = 0;
-    for (const b of this._ultBuildings) {
+    const ub = this._ultBuildings;
+    for (let ui = 0; ui < ub.length; ui++) {
+      const b = ub[ui];
       if (
         b.type() === unitType &&
         b.owner() === this &&
@@ -497,113 +841,181 @@ export class PlayerImpl implements Player {
     ) {
       return null;
     }
-    const full = this.toFullUpdate();
+    if (prev === undefined) {
+      const first = this.toFullUpdate();
+      this.lastSentUpdate = first;
+      this.fullEscaped = first;
+      return detachSharedEmpties(first);
+    }
+    const full = this.toFullUpdate(this.spareFull ?? undefined);
     this.lastSentUpdate = full;
-    if (prev === undefined) return full;
-    return diffPlayerUpdate(prev, full);
+    // prev больше не нужен — станет местом для следующего снимка (если он не
+    // ушёл наружу первым апдейтом).
+    const diff = diffPlayerUpdate(prev, full);
+    this.spareFull = prev === this.fullEscaped ? null : prev;
+    return diff === null ? null : detachSharedEmpties(diff);
   }
 
-  private toFullUpdate(): PlayerUpdate {
-    const outgoingAllianceRequests = this.outgoingAllianceRequests().map((ar) =>
-      ar.recipient().id(),
-    );
+  // terron 15.10 ПАМЯТЬ: снимок пишется в один из ДВУХ объектов игрока по
+  // очереди (prev ↔ next), а не литералом на ~60 полей каждый раз — у сотни
+  // наций и племён это было первое место в профиле мусора симуляции (86 МБ за
+  // 1200 ходов). Безопасно: дифф копирует из снимка скаляры и ссылки на
+  // СВЕЖИЕ массивы (их заводит каждый вызов), объект-снимок наружу уходит
+  // только первым апдейтом — его не переиспользуем (`fullEscaped`).
+  // ⚠️ Каждое поле PlayerUpdate присваивается ВСЕГДА, включая undefined:
+  // иначе в переиспользуемом объекте останется прошлое значение.
+  private spareFull: PlayerUpdate | null = null;
+  private fullEscaped: PlayerUpdate | null = null;
 
-    return {
-      type: GameUpdateType.Player,
-      clientID: this.clientID(),
-      name: this.name(),
-      displayName: this.displayName(),
-      id: this.id(),
-      team: this.team() ?? undefined,
-      smallID: this.smallID(),
-      playerType: this.type(),
-      isAlive: this.isAlive(),
-      isDisconnected: this.isDisconnected(),
-      tilesOwned: this.numTilesOwned(),
-      gold: this._gold,
-      troops: this.troops(),
-      allies: this.alliances().map((a) => a.other(this).smallID()),
-      embargoes: new Set([...this.embargoes.keys()].map((p) => p.toString())),
-      isTraitor: this.isTraitor(),
-      traitorRemainingTicks: this.getTraitorRemainingTicks(),
-      targets: this.targets().map((p) => p.smallID()),
-      outgoingEmojis: this.outgoingEmojis(),
-      outgoingAttacks: this.outgoingAttacks().map((a) => {
-        return {
-          attackerID: a.attacker().smallID(),
-          targetID: a.target().smallID(),
-          troops: a.troops(),
-          id: a.id(),
-          retreating: a.retreating(),
-        } satisfies AttackUpdate;
-      }),
-      incomingAttacks: this.incomingAttacks().map((a) => {
-        return {
-          attackerID: a.attacker().smallID(),
-          targetID: a.target().smallID(),
-          troops: a.troops(),
-          id: a.id(),
-          retreating: a.retreating(),
-        } satisfies AttackUpdate;
-      }),
-      outgoingAllianceRequests: outgoingAllianceRequests,
-      alliances: this.alliances().map(
-        (a) =>
-          ({
-            id: a.id(),
-            other: a.other(this).id(),
-            createdAt: a.createdAt(),
-            expiresAt: a.expiresAt(),
-            hasExtensionRequest:
-              a.expiresAt() <=
-              this.mg.ticks() +
-                this.mg.config().allianceExtensionPromptOffset(),
-          }) satisfies AllianceView,
-      ),
-      hasSpawned: this.hasSpawned(),
-      spawnTile: this._spawnTile,
-      betrayals: this._betrayalCount,
-      lastDeleteUnitTick: this.lastDeleteUnitTick,
-      isLobbyCreator: this.isLobbyCreator(),
-      // terron: DEV эконом-снимок для /balance (undefined когда лог выключен/нет дохода).
-      econGold: economySnapshot(this._smallID),
-      // terron: авиация — активные десантные плацдармы для клиентского таймера.
-      airborneBeachheads: [...this._airborneBeachheads].map(
-        ([tile, expiryTick]) => ({ tile, expiryTick }),
-      ),
-      // terron: авиация — счётчик построенных высадок (цена следующей в радиале).
-      airborneAssaultsBuilt: this.unitsConstructed(UnitType.AirborneAssault),
-      // terron: ультимейты — зафиксированный выбор (для слота в панели клиента).
-      ultimateChoice: this._ultimateChoice ?? undefined,
-      // terron: ПИРАТСТВО — когда можно будет купить следующую лодку (откат
-      // игрока, а не здания). Интерфейс рисует его общим циферблатом.
-      pirateShipReadyAt:
-        this._lastPirateShipTick === null
-          ? undefined
-          : this._lastPirateShipTick + TERRON_PIRACY_SHIP_COOLDOWN_TICKS,
-      // terron: ультимейты — суммарные метрики (тултип слота), 0 не возим.
-      ultStolen: this._ultStats.stolen || undefined,
-      ultStolenGained: this._ultStats.stolenGained || undefined,
-      ultMirvLaunches: this._ultStats.mirvLaunches || undefined,
-      ultMirvTiles: this._ultStats.mirvTiles || undefined,
-      ultFortTiles: this._ultStats.fortTiles || undefined,
-      ultSplitTiles: this._ultStats.splitTiles || undefined,
-      ultReligionTiles: this._ultStats.religionTiles || undefined,
-      ultReligionTithe: this._ultStats.religionTithe || undefined,
-      ultWaterTiles: this._ultStats.waterTiles || undefined,
-      ultLandTiles: this._ultStats.landTiles || undefined,
-      // terron 26.08: РЕВАНШИЗМ — живые показания ховера/тултипа. Считаем ТОЛЬКО
-      // пока монумент стоит: иначе три числа на каждого игрока каждый тик.
-      ...this.revanchismReadout(),
-      // terron: РЕВАНШИЗМ — «на кого обиделись» (ховер статуи). Порядок = порядок
-      // нападений (Set хранит вставку) → детерминирован.
-      aggressors:
-        this._aggressors.size > 0
-          ? (this._aggressorsArr ??= [...this._aggressors])
-          : undefined,
-      // terron: ультимейты — Раскол: маркер одной цифры-таймера спасения Т.
-      splitRescue: this._splitRescue,
-    };
+  private toFullUpdate(into?: PlayerUpdate): PlayerUpdate {
+    const o: PlayerUpdate =
+      into ?? ({ type: GameUpdateType.Player, id: this.id() } as PlayerUpdate);
+    const rev = this.revanchismReadout();
+    // Пустые списки — без filter/map: у большинства наций они пусты, а
+    // filter заводит новый массив даже на пустом входе.
+    const outReq = this.hasOutgoingAllianceRequest()
+      ? this.outgoingAllianceRequests()
+      : EMPTY_ARR;
+    const alliances = this.alliances();
+    const outAttacks = this.outgoingAttacks();
+    const inAttacks =
+      this._incomingAttacks.length === 0 ? EMPTY_ARR : this.incomingAttacks();
+    const tg = this.targets_.length === 0 ? EMPTY_ARR : this.targets();
+
+    o.type = GameUpdateType.Player;
+    o.clientID = this.clientID();
+    o.name = this.name();
+    o.displayName = this.displayName();
+    o.id = this.id();
+    o.team = this.team() ?? undefined;
+    o.smallID = this.smallID();
+    o.playerType = this.type();
+    o.isAlive = this.isAlive();
+    o.isDisconnected = this.isDisconnected();
+    o.tilesOwned = this.numTilesOwned();
+    o.gold = this._gold;
+    o.troops = this.troops();
+    o.allies =
+      alliances.length === 0
+        ? EMPTY_ARR
+        : alliances.map((a) => a.other(this).smallID());
+    o.embargoes =
+      this.embargoes.size === 0
+        ? EMPTY_STR_SET
+        : new Set([...this.embargoes.keys()].map((p) => p.toString()));
+    o.isTraitor = this.isTraitor();
+    o.traitorRemainingTicks = this.getTraitorRemainingTicks();
+    o.targets = tg.length === 0 ? EMPTY_ARR : tg.map((p) => p.smallID());
+    o.outgoingEmojis =
+      this.outgoingEmojis_.length === 0 ? EMPTY_ARR : this.outgoingEmojis();
+    o.outgoingAttacks =
+      outAttacks.length === 0
+        ? EMPTY_ARR
+        : outAttacks.map((a) => {
+            return {
+              attackerID: a.attacker().smallID(),
+              targetID: a.target().smallID(),
+              troops: a.troops(),
+              id: a.id(),
+              retreating: a.retreating(),
+            } satisfies AttackUpdate;
+          });
+    o.incomingAttacks =
+      inAttacks.length === 0
+        ? EMPTY_ARR
+        : inAttacks.map((a) => {
+            return {
+              attackerID: a.attacker().smallID(),
+              targetID: a.target().smallID(),
+              troops: a.troops(),
+              id: a.id(),
+              retreating: a.retreating(),
+            } satisfies AttackUpdate;
+          });
+    o.outgoingAllianceRequests =
+      outReq.length === 0 ? EMPTY_ARR : outReq.map((ar) => ar.recipient().id());
+    o.alliances =
+      alliances.length === 0
+        ? EMPTY_ARR
+        : alliances.map(
+            (a) =>
+              ({
+                id: a.id(),
+                other: a.other(this).id(),
+                createdAt: a.createdAt(),
+                expiresAt: a.expiresAt(),
+                hasExtensionRequest:
+                  a.expiresAt() <=
+                  this.mg.ticks() +
+                    this.mg.config().allianceExtensionPromptOffset(),
+              }) satisfies AllianceView,
+          );
+    o.hasSpawned = this.hasSpawned();
+    o.spawnTile = this._spawnTile;
+    o.betrayals = this._betrayalCount;
+    o.lastDeleteUnitTick = this.lastDeleteUnitTick;
+    o.isLobbyCreator = this.isLobbyCreator();
+    // terron: DEV эконом-снимок для /balance (undefined когда лог выключен/нет дохода).
+    o.econGold = economySnapshot(this._smallID);
+    // terron: авиация — активные десантные плацдармы для клиентского таймера.
+    o.airborneBeachheads =
+      this._airborneBeachheads.size === 0
+        ? EMPTY_ARR
+        : [...this._airborneBeachheads].map(([tile, expiryTick]) => ({
+            tile,
+            expiryTick,
+          }));
+    // terron: авиация — счётчик построенных высадок (цена следующей в радиале).
+    o.airborneAssaultsBuilt = this.unitsConstructed(UnitType.AirborneAssault);
+    // terron: ультимейты — зафиксированный выбор (для слота в панели клиента).
+    o.ultimateChoice = this._ultimateChoice ?? undefined;
+    // terron 07.10: ШПИОНАЖ — украденный заряд (слот ульты). Шлём ВСЕГДА, и
+    // пустым тоже: в дельте «поля нет» значит «не менялось», и потраченный
+    // заряд висел бы на клиенте вечно.
+    o.stolenCasts =
+      this._stolenCasts.size === 0 ? EMPTY_ARR : [...this._stolenCasts];
+    // terron 07.10: ЛЕНД-ЛИЗ — шлём ВСЕГДА числами (0 = нет): в дельте
+    // «поля нет» значит «не менялось», и снятый статус висел бы вечно.
+    o.stolenSource = this._stolenSource ?? undefined;
+    // Абсолютный тик конца «Изгоя» (0 — не был): меняется только на
+    // предательстве, а уровень 3/2/1 клиент считает по своему тику.
+    o.outcastUntil =
+      this._outcastSince < 0 ? 0 : this._outcastSince + TERRON_OUTCAST_TICKS;
+    o.debtLeft = Number(this.debtLeft());
+    // terron 14.10: личная защита позднего входа (0 — не было). Меняется
+    // один раз за матч — в дельте едет лишь однажды.
+    o.lateJoinImmuneUntil = this._lateJoinImmuneUntil;
+    // terron: ПИРАТСТВО — когда можно будет купить следующую лодку (откат
+    // игрока, а не здания). Интерфейс рисует его общим циферблатом.
+    o.pirateShipReadyAt =
+      this._lastPirateShipTick === null
+        ? undefined
+        : this._lastPirateShipTick + TERRON_PIRACY_SHIP_COOLDOWN_TICKS;
+    // terron: ультимейты — суммарные метрики (тултип слота), 0 не возим.
+    o.ultStolen = this._ultStats.stolen || undefined;
+    o.ultStolenGained = this._ultStats.stolenGained || undefined;
+    o.ultMirvLaunches = this._ultStats.mirvLaunches || undefined;
+    o.ultMirvTiles = this._ultStats.mirvTiles || undefined;
+    o.ultFortTiles = this._ultStats.fortTiles || undefined;
+    o.ultSplitTiles = this._ultStats.splitTiles || undefined;
+    o.ultReligionTiles = this._ultStats.religionTiles || undefined;
+    o.ultReligionTithe = this._ultStats.religionTithe || undefined;
+    o.ultWaterTiles = this._ultStats.waterTiles || undefined;
+    o.ultLandTiles = this._ultStats.landTiles || undefined;
+    // terron 26.08: РЕВАНШИЗМ — живые показания ховера/тултипа (нули, если
+    // монумента нет: в дельте «поля нет» = «не менялось»).
+    o.revanchismLevel = rev.revanchismLevel;
+    o.revanchismSlowPct = rev.revanchismSlowPct;
+    o.revanchismLostPct = rev.revanchismLostPct;
+    // terron: РЕВАНШИЗМ — «на кого обиделись» (ховер статуи). Порядок = порядок
+    // нападений (Set хранит вставку) → детерминирован.
+    o.aggressors =
+      this._aggressors.size > 0
+        ? (this._aggressorsArr ??= [...this._aggressors])
+        : undefined;
+    // terron: ультимейты — Раскол: маркер одной цифры-таймера спасения Т.
+    o.splitRescue = this._splitRescue;
+    return o;
   }
 
   smallID(): number {
@@ -654,6 +1066,18 @@ export class PlayerImpl implements Player {
       out.sort((x, y) => (x as UnitImpl).listSeq - (y as UnitImpl).listSeq);
     }
     return out;
+  }
+
+  // terron 15.10 ПАМЯТЬ: потолок войск звал units(тип) (копия массива) каждый
+  // ход каждого игрока — здесь тот же обход по индексу без копии.
+  builtUnitLevels(type: UnitType): number {
+    const arr = this.unitsOfType(type);
+    let sum = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const u = arr[i];
+      if (!u.isUnderConstruction()) sum += u.level();
+    }
+    return sum;
   }
 
   private numUnitsConstructed: Partial<Record<UnitType, number>> = {};
@@ -716,11 +1140,22 @@ export class PlayerImpl implements Player {
   }
 
   sharesBorderWith(other: Player | TerraNullius): boolean {
-    for (const border of this._borderTiles) {
-      for (const neighbor of this.mg.map().neighbors(border)) {
-        if (this.mg.map().ownerID(neighbor) === other.smallID()) {
-          return true;
-        }
+    // terron 14.10 ПАМЯТЬ: без массива соседей на каждый тайл границы (ИИ наций
+    // зовёт это на каждую попытку атаки — ~5 % мусора симуляции). Ответ — «есть
+    // ли хоть один», от порядка обхода не зависит.
+    const map = this.mg.map();
+    const id = other.smallID();
+    const w = map.width();
+    const lastRow = (map.height() - 1) * w;
+    for (const t of this._borderTiles) {
+      const x = t % w;
+      if (
+        (t >= w && map.ownerID(t - w) === id) ||
+        (t < lastRow && map.ownerID(t + w) === id) ||
+        (x !== 0 && map.ownerID(t - 1) === id) ||
+        (x !== w - 1 && map.ownerID(t + 1) === id)
+      ) {
+        return true;
       }
     }
     return false;
@@ -768,7 +1203,9 @@ export class PlayerImpl implements Player {
   // своей же обратно на тик могут сосуществовать две.
   revanchismLevel(): number {
     let best = 0;
-    for (const b of this._ultBuildings) {
+    const ub = this._ultBuildings;
+    for (let ui = 0; ui < ub.length; ui++) {
+      const b = ub[ui];
       if (
         b.type() === UnitType.Revanchism &&
         b.owner() === this &&
@@ -797,7 +1234,7 @@ export class PlayerImpl implements Player {
     // у игрока без ульты поле не меняется НИКОГДА и после первого апдейта не
     // едет вовсе. См. diffPlayerUpdate/applyStateUpdate.
     if (level <= 0) {
-      return { revanchismLevel: 0, revanchismSlowPct: 0, revanchismLostPct: 0 };
+      return REV_READOUT_ZERO;
     }
     const max = this._maxTilesOwned;
     const cur = this._tiles.size;
@@ -844,11 +1281,33 @@ export class PlayerImpl implements Player {
 
   nearby(): (Player | TerraNullius)[] {
     const ns: Set<Player | TerraNullius> = new Set();
+    // terron 14.10 ПАМЯТЬ: соседи арифметикой, без массива map.neighbors() на каждый
+    // пограничный тайл. Порядок тот же (верх, низ, лево, право) — от него зависит
+    // порядок результата, а по нему боты выбирают цель.
+    const map = this.mg.map();
+    const w = map.width();
+    const lastRow = (map.height() - 1) * w;
+    const mySmallID = this.smallID();
     for (const border of this.borderTiles()) {
-      for (const neighbor of this.mg.map().neighbors(border)) {
-        if (this.mg.map().isLand(neighbor)) {
-          const owner = this.mg.map().ownerID(neighbor);
-          if (owner !== this.smallID()) {
+      const x = border % w;
+      for (let k = 0; k < 4; k++) {
+        let neighbor: TileRef;
+        if (k === 0) {
+          if (border < w) continue;
+          neighbor = border - w;
+        } else if (k === 1) {
+          if (border >= lastRow) continue;
+          neighbor = border + w;
+        } else if (k === 2) {
+          if (x === 0) continue;
+          neighbor = border - 1;
+        } else {
+          if (x === w - 1) continue;
+          neighbor = border + 1;
+        }
+        if (map.isLand(neighbor)) {
+          const owner = map.ownerID(neighbor);
+          if (owner !== mySmallID) {
             ns.add(
               this.mg.playerBySmallID(owner) satisfies Player | TerraNullius,
             );
@@ -868,21 +1327,19 @@ export class PlayerImpl implements Player {
   shoreReachableNeighbors(): Set<Player | TerraNullius> {
     const ns: Set<Player | TerraNullius> = new Set();
     const map = this.mg.map();
-    const shores = Array.from(this.borderTiles()).filter((t) => map.isShore(t));
-    const directions: [number, number][] = [
-      [0, -1],
-      [0, 1],
-      [-1, 0],
-      [1, 0],
-    ];
-
-    for (let i = 0; i < shores.length; i += 10) {
-      const border = shores[i];
+    // terron 14.10 ПАМЯТЬ: каждый 10-й береговой тайл границы выбираем счётчиком,
+    // а не копией границы в массив + filter (та же выборка, тот же порядок).
+    let shoreIdx = 0;
+    for (const border of this.borderTiles()) {
+      if (!map.isShore(border)) continue;
+      if (shoreIdx++ % 10 !== 0) continue;
 
       const bx = map.x(border);
       const by = map.y(border);
 
-      for (const [dx, dy] of directions) {
+      for (let d = 0; d < 4; d++) {
+        const dx = SHORE_DX[d];
+        const dy = SHORE_DY[d];
         // Only follow directions that immediately enter water; land-adjacent
         // directions are already covered by the direct neighbors() loop.
         const x1 = bx + dx;
@@ -975,22 +1432,22 @@ export class PlayerImpl implements Player {
 
   // Живые плацдармы: не истёкшие И всё ещё принадлежащие игроку. Попутно чистим карту.
   activeAirborneBeachheads(currentTick: number): ReadonlySet<TileRef> {
+    // terron 14.10 ПАМЯТЬ: пусто — без нового Set; обход через forEach, а не
+    // `for (const [tile, expiry] of map)` (массив на КАЖДУЮ запись, а Раскол
+    // ставит их тысячами). Порядок и удаление истёкших — прежние.
+    if (this._airborneBeachheads.size === 0 && this._silentImmuneTiles.size === 0) {
+      return EMPTY_TILES;
+    }
     const active = new Set<TileRef>();
-    for (const [tile, expiry] of this._airborneBeachheads) {
-      if (expiry <= currentTick || !this._tiles.has(tile)) {
-        this._airborneBeachheads.delete(tile);
-        continue;
-      }
-      active.add(tile);
-    }
+    this._airborneBeachheads.forEach((expiry, tile, m) => {
+      if (expiry <= currentTick || !this._tiles.has(tile)) m.delete(tile);
+      else active.add(tile);
+    });
     // terron: «тихие» иммунитеты Раскола — та же защита от схлопывания, без вью-цифры.
-    for (const [tile, expiry] of this._silentImmuneTiles) {
-      if (expiry <= currentTick || !this._tiles.has(tile)) {
-        this._silentImmuneTiles.delete(tile);
-        continue;
-      }
-      active.add(tile);
-    }
+    this._silentImmuneTiles.forEach((expiry, tile, m) => {
+      if (expiry <= currentTick || !this._tiles.has(tile)) m.delete(tile);
+      else active.add(tile);
+    });
     return active;
   }
 
@@ -1002,14 +1459,12 @@ export class PlayerImpl implements Player {
   // каст, 20 204 на два. Именно они превращали пересчёт схлопывания в 12-секундный
   // тик. Судьбу Т решает SplitExecution.resolveT, а не эта проверка.
   activeAirborneMarkers(currentTick: number): ReadonlySet<TileRef> {
+    if (this._airborneBeachheads.size === 0) return EMPTY_TILES;
     const active = new Set<TileRef>();
-    for (const [tile, expiry] of this._airborneBeachheads) {
-      if (expiry <= currentTick || !this._tiles.has(tile)) {
-        this._airborneBeachheads.delete(tile);
-        continue;
-      }
-      active.add(tile);
-    }
+    this._airborneBeachheads.forEach((expiry, tile, m) => {
+      if (expiry <= currentTick || !this._tiles.has(tile)) m.delete(tile);
+      else active.add(tile);
+    });
     return active;
   }
 
@@ -1065,6 +1520,16 @@ export class PlayerImpl implements Player {
 
   outgoingAllianceRequests(): AllianceRequest[] {
     return this.mg.allianceRequests.filter((ar) => ar.requestor() === this);
+  }
+
+  // Без массива: снимок игрока спрашивает это у каждого игрока на каждом
+  // своём ходе, а запросы союза висят у единиц.
+  private hasOutgoingAllianceRequest(): boolean {
+    const reqs = this.mg.allianceRequests;
+    for (let i = 0; i < reqs.length; i++) {
+      if (reqs[i].requestor() === this) return true;
+    }
+    return false;
   }
 
   alliances(): MutableAlliance[] {
@@ -1191,6 +1656,18 @@ export class PlayerImpl implements Player {
 
   markTraitor(durationTicks?: number): void {
     this.markedTraitorTick = this.mg.ticks();
+    // terron 07.10: ЛЕНД-ЛИЗ — нарушил договор, и кредиторы отворачиваются:
+    // «Изгой» на 3 минуты (повторное предательство начинает срок заново).
+    if (this._ultimateChoice === UnitType.LendLease) {
+      this._outcastSince = this.mg.ticks();
+      this.mg.displayMessage(
+        "events_display.lend_lease_outcast",
+        MessageType.ALLIANCE_BROKEN,
+        this.id(),
+        undefined,
+        { min: Math.round(TERRON_OUTCAST_TICKS / 600) },
+      );
+    }
     this._traitorDurationTicks = durationTicks ?? null;
     this._betrayalCount++; // Keep count for Nations too
 
@@ -1628,7 +2105,9 @@ export class PlayerImpl implements Player {
   }
 
   removeGold(toRemove: Gold): Gold {
-    if (toRemove <= 0n) {
+    // terron 07.10: баланс бывает отрицательным (рассрочка Ленд-лиза) — снять
+    // с должника нечего, иначе «списание» минуса добавляло бы ему денег.
+    if (toRemove <= 0n || this._gold <= 0n) {
       return 0n;
     }
     const actualRemoved = minInt(this._gold, toRemove);
@@ -1661,6 +2140,21 @@ export class PlayerImpl implements Player {
       throw new Error(`Cannot capture unit, ${this} already owns ${unit}`);
     }
     unit.setOwner(this);
+  }
+
+  private _buildPrepaid = false;
+
+  buildUnitPrepaid<T extends UnitType>(
+    type: T,
+    spawnTile: TileRef,
+    params: UnitParams<T>,
+  ): Unit {
+    this._buildPrepaid = true;
+    try {
+      return this.buildUnit(type, spawnTile, params);
+    } finally {
+      this._buildPrepaid = false;
+    }
   }
 
   buildUnit<T extends UnitType>(
@@ -1703,7 +2197,7 @@ export class PlayerImpl implements Player {
     this._units.push(b);
     this.indexUnitAdded(b);
     this.recordUnitConstructed(type);
-    this.removeGold(cost);
+    if (!this._buildPrepaid) this.payBuildCost(type, cost, b.id());
     this.removeTroops("troops" in params ? (params.troops ?? 0) : 0);
     this.mg.addUpdate(b.toUpdate());
     this.mg.addUnit(b);
@@ -1823,10 +2317,7 @@ export class PlayerImpl implements Player {
         castUnlock.skipGateWhenBuildingDisabled === true &&
         this.mg.config().isUnitDisabled(castUnlock.building)
       ) &&
-      !(
-        this._ultimateChoice === castUnlock.building &&
-        this.hasUltimate(castUnlock.building)
-      )
+      !this.castAvailable(unitType)
     ) {
       return false;
     }
@@ -1901,7 +2392,8 @@ export class PlayerImpl implements Player {
       return false;
     }
     const cost = knownCost ?? this.mg.unitInfo(unitType).cost(this.mg, this);
-    if (this._gold < cost) {
+    // terron 07.10: ЛЕНД-ЛИЗ — за здание в рассрочку нужен только первый взнос.
+    if (!this.canAfford(unitType, cost)) {
       return false;
     }
     if (unitType !== UnitType.MIRVWarhead && !this.isAlive()) {
@@ -1947,7 +2439,7 @@ export class PlayerImpl implements Player {
 
   upgradeUnit(unit: Unit) {
     const cost = this.mg.unitInfo(unit.type()).cost(this.mg, this);
-    this.removeGold(cost);
+    this.payBuildCost(unit.type(), cost, unit.id());
     unit.increaseLevel();
     this.recordUnitConstructed(unit.type());
   }
@@ -1995,7 +2487,7 @@ export class PlayerImpl implements Player {
             const atTile = this.buildCostAt(u, canBuild, cost);
             if (atTile !== cost) {
               cost = atTile;
-              if (this._gold < cost) canBuild = false;
+              if (!this.canAfford(u, cost)) canBuild = false;
             }
           }
         }
@@ -2032,7 +2524,10 @@ export class PlayerImpl implements Player {
     const spawn = this.canSpawnUnitType(unitType, targetTile, validTiles);
     // Цена места может быть выше базовой (морской космодром) — доплатить нечем,
     // значит нельзя, а не «спишем сколько есть».
-    if (spawn !== false && this._gold < this.buildCostAt(unitType, spawn)) {
+    if (
+      spawn !== false &&
+      !this.canAfford(unitType, this.buildCostAt(unitType, spawn))
+    ) {
       return false;
     }
     return spawn;
@@ -2155,10 +2650,34 @@ export class PlayerImpl implements Player {
         if (this.mg.config().disableAlliances()) return false;
         return targetTile;
       }
+      // terron 07.10: «Шпион» (каст Промышленного шпионажа) — цель: тайл
+      // ЛЮБОГО другого игрока (нации тоже: у них есть ульты), у которого есть
+      // активка, которой у нас ещё нет. SPY.md
+      case UnitType.Spy: {
+        const owner = this.mg.owner(targetTile);
+        if (!owner.isPlayer()) return false;
+        const p = owner as Player;
+        if (p === this || !this.canStealFrom(p)) return false;
+        return targetTile;
+      }
       // terron: «Это катастрофа!» (каст Зелёных) — цель: тайл ЛЮБОГО игрока,
       // включая нации и тех, кто не бомбил (решение владельца: «в любой стране
       // найдётся вредное производство»). Нельзя по себе и по тому, кого только
       // что травили. GREEN.md
+      // terron 07.10: «Перевербовка» — наводится на СВОЮ землю (для
+      // единообразия с другими кастами; действует на все атаки разом).
+      case UnitType.Recruitment:
+        return this.mg.owner(targetTile) === this ? targetTile : false;
+      // terron 07.10: «Учебники истории» — страна ДРУГОГО игрока, которая ещё не
+      // в списке (ни настоящим обидчиком, ни давним врагом).
+      case UnitType.HistoryTextbooks: {
+        const owner = this.mg.owner(targetTile);
+        if (!owner.isPlayer()) return false;
+        const p = owner as Player;
+        if (p === this) return false;
+        if (this.wasAttackedFirstBy(p) || this.isHistoricEnemy(p)) return false;
+        return targetTile;
+      }
       case UnitType.Catastrophe: {
         const owner = this.mg.owner(targetTile);
         if (!owner.isPlayer()) return false;
@@ -2314,10 +2833,36 @@ export class PlayerImpl implements Player {
       case UnitType.TradeShip:
         return this.tradeShipSpawn(targetTile);
       case UnitType.Airplane: // terron: авиация — спавн у аэропорта, летит по прямой
-      case UnitType.AirborneAssault: // terron: авиация — десант, спавн у аэропорта
         return targetTile;
+      // terron: авиация — десант, спавн у аэропорта. 12.10: нужен аэропорт 2-го
+      // уровня — иначе кнопка горела, а высадка молча не случалась.
+      case UnitType.AirborneAssault:
+        return this.units(UnitType.Airport).some(airportLandsTroops)
+          ? targetTile
+          : false;
       case UnitType.SuicideDrone: // terron: авиация — дрон-камикадзе, требует аэропорт
+      case UnitType.JetDrone: // terron 07.10: реактивный дрон — те же правила
         return this.droneSpawn(targetTile);
+      // terron 07.10: «Налёт роя» — цели те же, что у дрона, но готовый
+      // аэропорт не нужен: рой его сам соберёт (нужен хоть один достроенный).
+      case UnitType.SwarmStrike: {
+        if (this.mg.isSpawnImmunityActive()) return false;
+        const owner = this.mg.owner(targetTile);
+        if (
+          owner.isPlayer() &&
+          this.isOnSameTeam(owner) &&
+          this.mg.getWinner() === null
+        ) {
+          return false;
+        }
+        const hasAirport = this.units(UnitType.Airport).some(
+          (a) =>
+            a.isActive() &&
+            !a.isUnderConstruction() &&
+            !a.isMarkedForDeletion(),
+        );
+        return hasAirport ? targetTile : false;
+      }
       case UnitType.Train:
         return this.landBasedUnitSpawn(targetTile);
       default:
@@ -2334,6 +2879,9 @@ export class PlayerImpl implements Player {
       return false;
     }
     const owner = this.mg.owner(tile);
+    if (owner.isPlayer() && owner.lateJoinImmuneUntil() > mg.ticks()) {
+      return false;
+    }
     // Allow nuking teammates after the game is over (aftergame fun)
     const gameOver = mg.getWinner() !== null;
     if (owner.isPlayer()) {
@@ -2386,15 +2934,15 @@ export class PlayerImpl implements Player {
     if (owner.isPlayer() && this.isOnSameTeam(owner) && !gameOver) {
       return false;
     }
+    if (owner.isPlayer() && owner.lateJoinImmuneUntil() > mg.ticks()) {
+      return false;
+    }
     // terron: нужен хотя бы один ГОТОВЫЙ аэропорт (не в кулдауне запуска дрона —
     // ровно как ядерке нужна готовая ракетная шахта, см. nukeSpawn). Пока все
     // аэропорты «перезаряжаются» после недавнего дрона — запуск недоступен.
+    // terron 12.10: и умеющий дронов — 3-й уровень, у «Роя» любой (AirportLevels).
     const hasReadyAirport = this.units(UnitType.Airport).some(
-      (a) =>
-        a.isActive() &&
-        !a.isUnderConstruction() &&
-        !a.isMarkedForDeletion() &&
-        !a.isInCooldown(),
+      (a) => airportLaunchesDrones(a) && !a.isInCooldown(),
     );
     if (!hasReadyAirport) {
       return false;
@@ -2580,24 +3128,35 @@ export class PlayerImpl implements Player {
       undefined,
       true,
     );
-    const nearbyTiles = this.mg.bfs(tile, (gm, t) => {
-      return (
+    // terron 14.10 ПАМЯТЬ: тот же обход, что mg.bfs, но без Set посещённых, без
+    // копии в validSet и без Array.from (зовётся на каждую проверку «можно ли
+    // построить», в том числе у ИИ — ~4 % мусора симуляции). Порядок обнаружения
+    // тот же, фильтр по стройкам сохраняет его, сортировка устойчивая — ответ
+    // прежний.
+    const map = this.mg.map();
+    const me = this.smallID();
+    const nearbyTiles: TileRef[] = [];
+    bfsInto(
+      map,
+      tile,
+      (t) =>
         this.mg.euclideanDistSquared(tile, t) < searchRadiusSquared &&
-        gm.ownerID(t) === this.smallID()
-      );
-    });
-    const validSet: Set<TileRef> = new Set(nearbyTiles);
+        map.ownerID(t) === me,
+      nearbyTiles,
+    );
 
     const minDistSquared = this.mg.config().structureMinDist() ** 2;
+    const valid: TileRef[] = [];
     for (const t of nearbyTiles) {
+      let blocked = false;
       for (const { unit } of nearbyUnits) {
         if (this.mg.euclideanDistSquared(unit.tile(), t) < minDistSquared) {
-          validSet.delete(t);
+          blocked = true;
           break;
         }
       }
+      if (!blocked) valid.push(t);
     }
-    const valid = Array.from(validSet);
     valid.sort(
       (a, b) =>
         this.mg.euclideanDistSquared(a, tile) -
@@ -2690,6 +3249,15 @@ export class PlayerImpl implements Player {
     return this._aggressors.has(other.smallID());
   }
 
+  // terron 07.10: «Учебники истории» — давние враги (smallID), объявленные кастом.
+  private readonly _historicEnemies = new Set<number>();
+  declareHistoricEnemy(other: Player): void {
+    this._historicEnemies.add(other.smallID());
+  }
+  isHistoricEnemy(other: Player): boolean {
+    return this._historicEnemies.has(other.smallID());
+  }
+
   /** terron: кто напал на меня первым (smallID). Ховер статуи + будущая
    *  статистика «атакуемость». Порядок = порядок нападений. */
   aggressors(): number[] {
@@ -2709,7 +3277,19 @@ export class PlayerImpl implements Player {
     return this._incomingAttacks.filter((a) => a.attacker().isAlive());
   }
 
+  private _lateJoinImmuneUntil = 0;
+  lateJoinImmuneUntil(): number {
+    return this._lateJoinImmuneUntil;
+  }
+  setLateJoinImmuneUntil(tick: number): void {
+    this._lateJoinImmuneUntil = tick;
+  }
+  private lateJoinImmune(): boolean {
+    return this.mg.ticks() < this._lateJoinImmuneUntil;
+  }
+
   public isImmune(): boolean {
+    if (this.lateJoinImmune()) return true;
     if (this.type() === PlayerType.Human) {
       return this.mg.isSpawnImmunityActive();
     }
@@ -2730,6 +3310,9 @@ export class PlayerImpl implements Player {
     if (this.mg.respiteActive(this) || this.mg.respiteActive(player)) {
       return false;
     }
+    // terron 14.10: защита позднего входа — от ВСЕХ, включая племена (обычная
+    // защита спавна племена не останавливает, а новичок стоит среди них).
+    if (player.lateJoinImmuneUntil() > this.mg.ticks()) return false;
     if (this.type() === PlayerType.Bot) {
       // Bots are not affected by immunity
       return !this.isFriendly(player, treatAFKFriendly);

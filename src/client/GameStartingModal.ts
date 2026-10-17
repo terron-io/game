@@ -1,6 +1,7 @@
 import { LitElement, html } from "lit";
 import { customElement, state } from "lit/decorators.js";
 import { getDailyQuests, type TerronDailyQuest } from "./Api";
+import { publicSiteOrigin } from "./GameHost";
 import { L, translateText } from "./Utils";
 
 const td = (k: string) => translateText(`dossier.${k}`);
@@ -30,33 +31,22 @@ export class GameStartingModal extends LitElement {
   private renderQuest(q: TerronDailyQuest) {
     const pct = q.threshold > 0 ? Math.min(1, q.progress / q.threshold) : 0;
     const done = q.claimed;
-    const c = done ? "#639922" : "#BA7517";
-    return html`<div
-      style="background:#fdfcf7;border:0.5px solid rgba(0,0,0,.15);border-left:3px solid ${c};border-radius:0;padding:15px 17px"
-    >
-      <div style="display:flex;align-items:center;gap:13px">
-        <span style="font-size:21px">${q.icon}</span>
-        <div style="flex:1;min-width:0;text-align:left">
-          <div style="font-weight:700;font-size:15px;color:#1a1a1a">
-            ${translateText(`daily.${q.id}.title`)}
-          </div>
-          <div style="font-size:12.5px;color:#1a1a1a;opacity:.7;margin-top:2px">
+    return html`<div class="gsm-quest ${done ? "gsm-done" : ""}">
+      <div class="gsm-q-row">
+        <span class="gsm-q-ic">${q.icon}</span>
+        <div class="gsm-q-txt">
+          <div class="gsm-q-title">${translateText(`daily.${q.id}.title`)}</div>
+          <div class="gsm-q-meta">
             ${n(q.progress)} / ${n(q.threshold)} ·
-            <b style="color:${c}">+${q.reward} ${td("reward_lts")}</b>
+            <b class="gsm-q-reward">+${q.reward} ${td("reward_lts")}</b>
           </div>
         </div>
         ${done
-          ? html`<span style="color:#639922;font-size:13px;font-weight:700"
-              >${td("claimed")} ✓</span
-            >`
+          ? html`<span class="gsm-q-claimed">${td("claimed")} ✓</span>`
           : ""}
       </div>
-      <div
-        style="height:7px;background:rgba(0,0,0,.1);overflow:hidden;margin-top:12px"
-      >
-        <div
-          style="width:${Math.round(pct * 100)}%;height:100%;background:${c}"
-        ></div>
+      <div class="gsm-q-bar">
+        <div class="gsm-q-fill" style="width:${Math.round(pct * 100)}%"></div>
       </div>
     </div>`;
   }
@@ -86,60 +76,162 @@ export class GameStartingModal extends LitElement {
         .terron-load-dot:nth-child(3) {
           animation-delay: 0.3s;
         }
+        /* terron 16.10: экран загрузки в стиле главной — лист --t-sheet,
+           чернильная рамка, жёсткая тень, квадратные углы. */
+        .gsm-scrim {
+          background: rgba(43, 42, 36, 0.45);
+        }
+        .gsm-panel {
+          width: min(92vw, 480px);
+          padding: 34px 32px 26px;
+          text-align: center;
+          background: var(--t-sheet);
+          color: var(--t-ink);
+          border: 1px solid var(--t-ink);
+          box-shadow: var(--t-shadow);
+          font-family: var(--t-body);
+        }
+        .gsm-title {
+          font: 600 24px/1.1 var(--t-display);
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          color: var(--t-ink);
+        }
+        .gsm-map {
+          margin-top: 10px;
+          font: 500 17px/1.1 var(--t-display);
+          letter-spacing: 0.05em;
+          text-transform: uppercase;
+          color: var(--t-red);
+        }
+        .gsm-stage {
+          margin-top: 12px;
+          font: 500 12px/1.3 var(--t-mono);
+          letter-spacing: 0.04em;
+          color: var(--t-ink-soft);
+        }
+        .gsm-quests-loading {
+          margin-top: 28px;
+          font: 400 13px/1.3 var(--t-body);
+          color: var(--t-ink-soft);
+        }
+        .gsm-sec {
+          margin: 28px 0 10px;
+          text-align: left;
+          font: 500 11px/1 var(--t-mono);
+          letter-spacing: 0.08em;
+          text-transform: uppercase;
+          color: var(--t-ink-soft);
+        }
+        .gsm-quest-list {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .gsm-quest {
+          --gsm-c: #ba7517;
+          padding: 12px 14px;
+          background: var(--t-parchment);
+          border: 1px solid var(--t-line);
+          border-left: 3px solid var(--gsm-c);
+          box-shadow: var(--t-shadow-sm);
+        }
+        .gsm-quest.gsm-done {
+          --gsm-c: var(--t-green);
+        }
+        .gsm-q-row {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+        }
+        .gsm-q-ic {
+          font-size: 20px;
+        }
+        .gsm-q-txt {
+          flex: 1;
+          min-width: 0;
+          text-align: left;
+        }
+        .gsm-q-title {
+          font: 500 14px/1.25 var(--t-body);
+          color: var(--t-ink);
+        }
+        .gsm-q-meta {
+          margin-top: 2px;
+          font: 400 12px/1.3 var(--t-mono);
+          color: var(--t-ink-soft);
+        }
+        .gsm-q-reward {
+          color: var(--gsm-c);
+        }
+        .gsm-q-claimed {
+          font: 500 12px/1 var(--t-display);
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          color: var(--t-green);
+        }
+        .gsm-q-bar {
+          height: 6px;
+          margin-top: 10px;
+          overflow: hidden;
+          background: rgba(43, 42, 36, 0.1);
+        }
+        .gsm-q-fill {
+          height: 100%;
+          background: var(--gsm-c);
+        }
+        .gsm-credits {
+          display: block;
+          margin-top: 24px;
+          font: 400 11px/1 var(--t-mono);
+          letter-spacing: 0.02em;
+          color: var(--t-ink-soft);
+          text-decoration: none;
+          opacity: 0.75;
+        }
+        .gsm-credits:hover {
+          opacity: 1;
+          text-decoration: underline;
+        }
       </style>
       <div
-        class="fixed inset-0 bg-black/55 backdrop-blur-[4px] z-[9998] transition-all duration-300 ${isVisible
+        class="gsm-scrim fixed inset-0 backdrop-blur-[2px] z-[9998] transition-all duration-300 ${isVisible
           ? "opacity-100 visible"
           : "opacity-0 invisible"}"
       ></div>
       <div
-        class="fixed top-1/2 left-1/2 z-[9999] transition-all duration-300 -translate-x-1/2 ${isVisible
+        class="gsm-panel fixed top-1/2 left-1/2 z-[9999] transition-all duration-300 -translate-x-1/2 ${isVisible
           ? "opacity-100 visible -translate-y-1/2"
           : "opacity-0 invisible -translate-y-[48%]"}"
-        style="width:min(92vw,480px);background:#f5f1e6;color:#1a1a1a;border:1px solid rgba(0,0,0,.18);border-radius:0;box-shadow:0 24px 70px rgba(0,0,0,.45);padding:40px 38px 34px;text-align:center"
       >
-        <div
-          style="font-family:var(--t-display,inherit);text-transform:uppercase;letter-spacing:.04em;font-weight:800;font-size:25px;line-height:1.1"
-        >
+        <div class="gsm-title">
           ${translateText("game_starting_modal.loading_map")}<span
             class="terron-load-dot"
             >.</span
           ><span class="terron-load-dot">.</span
           ><span class="terron-load-dot">.</span>
         </div>
-        ${this.mapName
-          ? html`<div
-              style="margin-top:10px;font-family:var(--t-display,inherit);text-transform:uppercase;letter-spacing:.05em;font-weight:800;font-size:18px;color:#BA7517"
-            >
-              ${this.mapName}
-            </div>`
-          : ""}
-        ${this.stage
-          ? html`<div style="margin-top:12px;font-size:13px;opacity:.7">
-              ${this.stage}
-            </div>`
-          : ""}
+        ${this.mapName ? html`<div class="gsm-map">${this.mapName}</div>` : ""}
+        ${this.stage ? html`<div class="gsm-stage">${this.stage}</div>` : ""}
         ${this.questsLoading
-          ? html`<div style="margin-top:30px;opacity:.55;font-size:13px">
+          ? html`<div class="gsm-quests-loading">
               ${translateText("game_starting_modal.quests_title")}…
             </div>`
           : hasQuests
-            ? html`<div style="margin-top:30px">
-                <div
-                  style="font-family:var(--t-display,inherit);text-transform:uppercase;letter-spacing:.03em;font-weight:700;font-size:13px;opacity:.6;margin-bottom:14px;text-align:left"
-                >
+            ? html`<div>
+                <div class="gsm-sec">
                   ${translateText("game_starting_modal.quests_title")}
                 </div>
-                <div style="display:flex;flex-direction:column;gap:12px">
+                <div class="gsm-quest-list">
                   ${this.quests!.map((q) => this.renderQuest(q))}
                 </div>
               </div>`
             : ""}
         <a
-          href="/copyrights"
+          href="${publicSiteOrigin()}/copyrights"
           target="_blank"
           rel="noopener noreferrer"
-          style="display:block;margin-top:28px;font-size:11px;opacity:.4;color:inherit;text-decoration:none;letter-spacing:.02em"
+          class="gsm-credits"
           >${L("Авторство и лицензии", "Credits & licenses")}</a
         >
       </div>

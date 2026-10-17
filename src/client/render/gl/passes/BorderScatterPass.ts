@@ -19,6 +19,7 @@
  * artifact is small and short-lived; for live combat it's a fair trade.
  */
 
+import { mapLayout } from "../utils/MapLayout";
 import type { RenderSettings } from "../RenderSettings";
 import { createProgram, shaderSrc } from "../utils/GlUtils";
 import { TILE_DEFINES } from "../utils/TileCodec";
@@ -151,14 +152,17 @@ export class BorderScatterPass {
 
     const floats = this.patchCount * FLOATS_PER_PATCH;
     const byteCount = floats * 4;
-    const view = this.patchData.subarray(0, floats);
-
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
     if (byteCount > this.gpuCapacityBytes) {
-      gl.bufferData(gl.ARRAY_BUFFER, view, gl.STREAM_DRAW);
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        this.patchData.subarray(0, floats),
+        gl.STREAM_DRAW,
+      );
       this.gpuCapacityBytes = byteCount;
     } else {
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, view);
+      // terron 14.10: смещение+длина вместо subarray — без объекта на кадр.
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.patchData, 0, floats);
     }
 
     const mo = this.settings.mapOverlay;
@@ -173,7 +177,7 @@ export class BorderScatterPass {
       this.borderTex,
       0,
     );
-    gl.viewport(0, 0, this.mapW, this.mapH);
+    gl.viewport(0, 0, mapLayout().texW, mapLayout().texH); // terron 14.10: раскладка карты
     gl.disable(gl.BLEND);
 
     gl.useProgram(this.program);

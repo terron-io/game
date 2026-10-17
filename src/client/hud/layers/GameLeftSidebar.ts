@@ -7,6 +7,7 @@ import { EventBus } from "../../../core/EventBus";
 import { GameMode, PlayerType, Team } from "../../../core/game/Game";
 import { GameView } from "../../../core/game/GameView";
 import { Controller } from "../../Controller";
+import { isSkinDemoActive } from "../../SkinDemoState";
 import { themeProvider } from "../../theme/ThemeProvider";
 import { SendWinnerEvent } from "../../Transport";
 import { getTranslatedPlayerTeamLabel, L, translateText } from "../../Utils";
@@ -124,6 +125,7 @@ export class GameLeftSidebar extends LitElement implements Controller {
       const spawnPhaseDurationTicks = effectiveSpawnPhaseTurns(
         this.game.config().numSpawnPhaseTurns(),
         humans,
+        this.game.config().gameConfig(),
       );
       const remainingTicks = spawnPhaseDurationTicks - this.game.ticks();
       this.timer = Math.max(0, Math.ceil(remainingTicks / 10));
@@ -261,7 +263,10 @@ export class GameLeftSidebar extends LitElement implements Controller {
             // Полигон приходится перезапускать десятки раз за сессию, а руками
             // это адрес + перезагрузка. Стрелка рядом с часами уводит на /test,
             // где кэш сбрасывается сам (см. registerServiceWorker).
-            isDevSite()
+            // terron 06.10: в ДЕМО СКИНА не показываем — уводила в обычный
+            // полигон и сбрасывала примерку (фидбэк чата). Выход из демо —
+            // плашка «← К скину».
+            isDevSite() && !isSkinDemoActive()
               ? html`<a
                   href="/test"
                   class="flex items-center leading-none opacity-70 hover:opacity-100"

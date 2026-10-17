@@ -30,7 +30,7 @@ void main() {
   if (tc.x < 0 || tc.y < 0 || tc.x >= int(uMapSize.x) || tc.y >= int(uMapSize.y))
     discard;
 
-  uint raw = texelFetch(uTileTex, tc, 0).r;
+  uint raw = texelFetch(uTileTex, mapTx(tc), 0).r;
   uint owner = raw & uint(OWNER_MASK);
   bool unowned = (owner == 0u);
 

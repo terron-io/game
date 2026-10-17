@@ -11,8 +11,11 @@ uniform usampler2D uFriendlyTex; // R8UI 4096×1 — 1 для меня/союз�
 out vec4 fragColor;
 
 void main() {
-  ivec2 tc = ivec2(gl_FragCoord.xy);
-  uint owner = texelFetch(uTileTex, tc, 0).r & uint(OWNER_MASK);
+  // terron 14.10: тексель FBO → тайл (раскладка карты, MapLayout.ts).
+  ivec2 tcTex = ivec2(gl_FragCoord.xy);
+  if (!txInMap(tcTex)) discard;
+  ivec2 tc = txMap(tcTex);
+  uint owner = texelFetch(uTileTex, mapTx(tc), 0).r & uint(OWNER_MASK);
   float vis = 0.0;
   if (owner != 0u) {
     vis = texelFetch(uFriendlyTex, ivec2(int(owner), 0), 0).r > 0u ? 1.0 : 0.0;

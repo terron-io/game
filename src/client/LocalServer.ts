@@ -29,6 +29,7 @@ import {
   ReplaySpeedChangeEvent,
 } from "./InputHandler";
 import { deleteLocalGame, saveLocalGame } from "./LocalGameStore";
+import { isSkinDemoActive } from "./SkinDemoState";
 import { isTestGroundActive } from "./TestGround";
 import {
   defaultReplaySpeedMultiplier,
@@ -95,6 +96,8 @@ export class LocalServer {
   private get isPersistable(): boolean {
     return (
       !this.isReplay &&
+      // terron 06.10: демо скина в F5-резюм не пишем (F5 возвращает в редактор)
+      !isSkinDemoActive() &&
       !this.lobbyConfig.gameRecord &&
       this.lobbyConfig.gameStartInfo?.config.gameType === GameType.Singleplayer
     );
@@ -356,6 +359,11 @@ export class LocalServer {
     console.log("local server ending game");
     clearInterval(this.turnCheckInterval);
     if (this.isReplay) {
+      return;
+    }
+    // terron 06.10: демо скина НЕ архивируем — архив одиночки на сервере =
+    // статистика, ачивки, дейли-квесты и награды, а в демо «ничего не обрести».
+    if (isSkinDemoActive()) {
       return;
     }
     const players: PlayerRecord[] = [

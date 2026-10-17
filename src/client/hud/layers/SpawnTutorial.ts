@@ -11,7 +11,9 @@ import { TileRef } from "../../../core/game/GameMap";
 import { GameView } from "../../../core/game/GameView";
 import { Controller } from "../../Controller";
 import { ContextMenuEvent } from "../../InputHandler";
+import { isSkinDemoActive } from "../../SkinDemoState";
 import { isTestGroundActive } from "../../TestGround";
+import { isUiLabActive } from "../../UiLab";
 import {
   BuildUnitIntentEvent,
   SendAttackIntentEvent,
@@ -191,6 +193,10 @@ export class SpawnTutorial extends LitElement implements Controller {
     // terron: на полигоне /test подсказки не нужны — там проверяют интерфейс,
     // а карточки обучения закрывают треть экрана.
     if (isTestGroundActive()) return true;
+    // terron 15.10: и в лаборатории управления /ui
+    if (isUiLabActive()) return true;
+    // terron 06.10: в демо скина тоже — человек пришёл смотреть скин
+    if (isSkinDemoActive()) return true;
     try {
       if (this.game.config().isReplay()) return true;
     } catch {
@@ -227,12 +233,21 @@ export class SpawnTutorial extends LitElement implements Controller {
     }
     const sp = this.game.inSpawnPhase();
     const spawned = this.game.myPlayer()?.hasSpawned() === true;
+    // terron 14.10: поздний вход — земля пришла захватом племени, а не спавном.
+    const lateJoined = (this.game.myPlayer()?.lateJoinImmuneUntil() ?? 0) > 0;
     switch (this.step) {
       case "none":
         if (sp && !spawned) this.go("spawn");
+        else if (!sp && spawned && lateJoined) this.go("expand");
         break;
       case "spawn":
-        if (spawned) {
+        if (spawned && lateJoined) {
+          this.go("expand");
+        } else if (!sp && this.game.myPlayer() === null) {
+          // Зашёл в идущий матч: «не успел — ищи новый» тут неправда, можно
+          // взять племя (подсказку даёт HeadsUpMessage).
+          this.go("none");
+        } else if (spawned) {
           // Шаг всё ещё "spawn" (ручной клик увёл бы в "spawned" через
           // SendSpawnIntentEvent), а игрок заспавнен → это АВТОСПАВН: точку не
           // выбрал, поставили автоматом.

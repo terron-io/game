@@ -64,6 +64,9 @@ export default defineConfig(({ mode, command }) => {
   // terron: офлайн нативный бандл (Apple 4.2) — prod-сборка (хеш/манифест/ассеты) +
   // ЗАПОЛНЕННЫЙ шаблон index.html (в апке нет сервера, чтобы рендерить BOOTSTRAP_CONFIG).
   const isBundle = mode === "bundle";
+  // terron 15.10: ОДНО время сборки на всё — и для define, и для имени
+  // версионной копии воркера (versionedSimWorker ниже).
+  const buildTime = Date.now();
   const isProduction = mode === "production" || isYa || isBundle || isPlaygama;
   const resourcesDir = getResourcesDir(__dirname);
   const proprietaryDir = getProprietaryDir(__dirname);
@@ -264,6 +267,7 @@ export default defineConfig(({ mode, command }) => {
 
     plugins: [
       coreHashFile(),
+      versionedSimWorker(buildTime),
       ...(!isProduction
         ? [serveProprietaryDir(proprietaryDir, resourcesDir)]
         : []),
@@ -318,7 +322,7 @@ export default defineConfig(({ mode, command }) => {
       // PayGate (там своей платёжки быть не должно) и загрузчик их SDK.
       __PLATFORM_BUILD__: JSON.stringify(isPlaygama ? "playgama" : ""),
       // terron: время сборки клиента (для футера «last update … ago»)
-      __BUILD_TIME__: JSON.stringify(Date.now()),
+      __BUILD_TIME__: JSON.stringify(buildTime),
       // terron 28.09: отпечаток ЯДРА симуляции (хэш src/core). Сервер отдаёт в
       // старте матча отпечаток, на котором матч начался; не совпал с этим —
       // игрок загрузил новую сборку посреди матча, картина разойдётся.
@@ -450,6 +454,29 @@ function coreHash(): string {
   }
   coreHashCache = h.digest("hex").slice(0, 16);
   return coreHashCache;
+}
+
+// terron 15.10: ВОРКЕР СИМУЛЯЦИИ — ЕЩЁ И ВЕРСИОННЫМ ФАЙЛОМ. assets/simworker.js
+// один на все сборки, и patch-site его перезаписывает, а старые главные бандлы
+// живут дальше: их отдают /game/<id> из кэша процессов игры, держат открытые
+// вкладки. Старый главный поток с НОВОЙ симуляцией не понимает её сообщений —
+// карта чёрная, сим тикает (поймано на деве F5 на странице матча). Копия
+// simworker-<время сборки>.js лежит рядом (относительные импорты чанков те же),
+// patch-site старые файлы не удаляет — каждый бандл грузит СВОЙ воркер.
+function versionedSimWorker(buildTime: number): Plugin {
+  return {
+    name: "terron-versioned-simworker",
+    apply: "build",
+    generateBundle(_opts, bundle) {
+      const chunk = bundle["assets/simworker.js"];
+      if (chunk === undefined || chunk.type !== "chunk") return;
+      this.emitFile({
+        type: "asset",
+        fileName: `assets/simworker-${buildTime}.js`,
+        source: chunk.code,
+      });
+    },
+  };
 }
 
 function coreHashFile(): Plugin {

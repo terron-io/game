@@ -66,6 +66,10 @@ export const UT_DOOM_TRAIN = "Doom Train" as const; // terron: каст — со
 export const UT_SECRET_TREASURE = "Secret Treasure" as const; // terron: СЕКРЕТНЫЙ круг (код 1337)
 export const UT_SPACEPORT = "Spaceport" as const; // terron: ультимейты — космодром (ЗАКРЫТАЯ ульта)
 export const UT_PEACEFUL_SKY = "Peaceful Sky" as const; // terron: ультимейты — мирное небо (ЗАКРЫТАЯ ульта)
+export const UT_ESPIONAGE = "Industrial Espionage" as const; // terron 07.10: ультимейты — промышленный шпионаж
+export const UT_LEND_LEASE = "Lend-Lease" as const; // terron 07.10: ультимейты — ленд-лиз
+export const UT_DRONE_SWARM = "Drone Swarm" as const; // terron 07.10: ультимейты — рой
+export const UT_JET_DRONES = "Jet Drones" as const; // terron 07.10: ультимейты — реактивные дроны
 export const UT_WALKING_CITY = "Walking City" as const; // terron: ультимейты — шагающий город (перенос зданий)
 
 // terron: «Небо наше» (реворк 21.08) — штаб сам ПВО, радиус ×5 от базового.

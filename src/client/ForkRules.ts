@@ -30,7 +30,7 @@ export type ForkVariant = "agpl" | "mit";
 /** Держим кнопку заблокированной, пока текст не успели прочитать. */
 const READ_SECONDS = 10;
 
-const OUR_REPO = "https://github.com/terron-io/terron";
+const OUR_REPO = "https://github.com/terron-io/game";
 
 interface Rule {
   n: string;

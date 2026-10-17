@@ -52,18 +52,37 @@ export class SharedWaterCache {
     }
     let hasOcean = false;
     let lakes: number[] | null = null;
-    // forEachNeighbor вместо neighbors(): тот же обход, но без массива на тайл.
-    game.forEachNeighbor(tile, (neighbor) => {
-      if (!game.isWater(neighbor)) return;
+    // terron 14.10 ПАМЯТЬ: без замыкания на каждый тайл (оно создавалось при
+    // каждом пересчёте флага берега). Соседи — в порядке forEachNeighbor:
+    // лево, право, верх, низ — состав и порядок озёр прежние.
+    const w = game.width();
+    const x = tile % w;
+    const y = (tile / w) | 0;
+    for (let k = 0; k < 4; k++) {
+      let neighbor: TileRef;
+      if (k === 0) {
+        if (x === 0) continue;
+        neighbor = tile - 1;
+      } else if (k === 1) {
+        if (x + 1 >= w) continue;
+        neighbor = tile + 1;
+      } else if (k === 2) {
+        if (y === 0) continue;
+        neighbor = tile - w;
+      } else {
+        if (y + 1 >= game.height()) continue;
+        neighbor = tile + w;
+      }
+      if (!game.isWater(neighbor)) continue;
       if (game.isOcean(neighbor)) {
         hasOcean = true;
-        return;
+        continue;
       }
       const comp = game.getWaterComponent(neighbor);
-      if (comp === null) return;
+      if (comp === null) continue;
       lakes ??= [];
       if (!lakes.includes(comp)) lakes.push(comp);
-    });
+    }
     if (lakes !== null) this.tileLakes.set(tile, lakes);
     const f = hasOcean ? 3 : 2;
     flags[tile] = f;

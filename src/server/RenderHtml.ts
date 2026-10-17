@@ -4,7 +4,11 @@ import fs from "fs/promises";
 import { buildAssetUrl } from "../core/AssetUrls";
 import { GAME_ID_REGEX } from "../core/Schemas";
 import { setNoStoreHeaders } from "./NoStoreHeaders";
-import { getRuntimeAssetManifest } from "./RuntimeAssetManifest";
+import { statSync } from "fs";
+import {
+  clearRuntimeAssetManifestCache,
+  getRuntimeAssetManifest,
+} from "./RuntimeAssetManifest";
 import { ServerEnv } from "./ServerEnv";
 
 // terron: index.html (app-shell) — без долгого stale-while-revalidate, иначе
@@ -370,6 +374,10 @@ const WIKI_ULT_PAGES = [
   "olympics",
   "our_sky",
   "peace_palace",
+  "espionage",
+  "lend_lease",
+  "drone_swarm",
+  "jet_drones",
   "piracy",
   "port",
   "pride",
@@ -545,7 +553,37 @@ export async function renderHtmlContent(htmlPath: string): Promise<string> {
   });
 }
 
+// terron 15.10: кэш шелла живёт в КАЖДОМ процессе (мастер и воркеры игры), а
+// /api/reload-shell из patch-site сбрасывал его только у мастера. Воркеры
+// продолжали отдавать /game/<id> со СТАРЫМ бандлом, а файл воркера симуляции
+// (assets/simworker.js) уже новый — старый главный поток с новой симуляцией:
+// карта чёрная, сим тикает (F5 посреди матча, приглашения, переподключение).
+// Теперь каждый процесс сам замечает новый index.html по времени изменения
+// файла (проверка не чаще раза в APP_SHELL_STAT_MS).
+const APP_SHELL_STAT_MS = 5_000;
+const appShellStat = new Map<string, { mtime: number; checkedAt: number }>();
+function dropAppShellIfChanged(htmlPath: string): void {
+  const now = Date.now();
+  const s = appShellStat.get(htmlPath);
+  if (s !== undefined && now - s.checkedAt < APP_SHELL_STAT_MS) return;
+  let mtime = -1;
+  try {
+    mtime = statSync(htmlPath).mtimeMs;
+  } catch {
+    /* файла нет — пусть решает чтение ниже */
+  }
+  if (s !== undefined && s.mtime !== mtime) {
+    appShellContentCache.delete(htmlPath);
+    for (const key of [...appShellFinalCache.keys()]) {
+      if (key.startsWith(`${htmlPath}|`)) appShellFinalCache.delete(key);
+    }
+    clearRuntimeAssetManifestCache();
+  }
+  appShellStat.set(htmlPath, { mtime, checkedAt: now });
+}
+
 export async function getAppShellContent(htmlPath: string): Promise<string> {
+  dropAppShellIfChanged(htmlPath);
   let cachedContent = appShellContentCache.get(htmlPath);
   if (!cachedContent) {
     cachedContent = renderHtmlContent(htmlPath).catch((error: unknown) => {
@@ -608,6 +646,7 @@ async function getAppShellFinal(
 export function clearAppShellContentCache(): void {
   appShellContentCache.clear();
   appShellFinalCache.clear();
+  appShellStat.clear();
 }
 
 export function setAppShellCacheHeaders(res: Response): void {

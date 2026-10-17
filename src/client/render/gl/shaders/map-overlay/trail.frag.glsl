@@ -17,7 +17,7 @@ void main() {
   if (tc.x < 0 || tc.y < 0 || tc.x >= int(uMapSize.x) || tc.y >= int(uMapSize.y))
     discard;
 
-  uint trailOwner = texelFetch(uTrailTex, tc, 0).r;
+  uint trailOwner = texelFetch(uTrailTex, mapTx(tc), 0).r;
   if (trailOwner == 0u) discard;
 
   vec3 color;

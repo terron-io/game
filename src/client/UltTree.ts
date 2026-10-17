@@ -23,12 +23,7 @@ import { isLoggedIn } from "./Auth";
 import { refreshDisabledUlts } from "./DisabledUlts";
 import { softGo } from "./SoftNavigate";
 import { confirmDialog, toast } from "./Toast";
-import {
-  submitUltSuggestion,
-  SuggestField,
-  UltSuggestion,
-  validateUltSuggestion,
-} from "./UltSuggest";
+import { offerTopup } from "./TopupOffer";
 import { ultLore } from "./UltLore";
 import {
   avgWinRate,
@@ -36,9 +31,15 @@ import {
   ULT_STATS_MIN_PICKS,
   ultDelta,
   ultStatFor,
-  UltStatsData,
   UltStatRow,
+  UltStatsData,
 } from "./UltStats";
+import {
+  submitUltSuggestion,
+  SuggestField,
+  UltSuggestion,
+  validateUltSuggestion,
+} from "./UltSuggest";
 import { refreshUltUnlocks, ultUnlocksView } from "./UltUnlocks";
 import { unitMeta, unitNameI18nKey } from "./UnitCatalog";
 import { L, translateText } from "./Utils";
@@ -544,11 +545,12 @@ export class UltTree extends LitElement {
       toast(L("Ульта открыта!", "Ultimate unlocked!"), "success");
       const v = await refreshUltUnlocks();
       if (v) this.view = v;
+    } else if (r.error === "insufficient funds") {
+      // terron 08.10: нехватка → окно с пакетом под неё (TopupOffer.ts)
+      void offerTopup(def.pricePts);
     } else {
       const msg =
-        r.error === "insufficient funds"
-          ? L("Не хватает алмазов", "Not enough diamonds")
-          : r.error === "already owned"
+        r.error === "already owned"
             ? L("Уже открыта", "Already unlocked")
             : L("Не удалось купить", "Purchase failed");
       toast(msg, "error");
@@ -712,90 +714,101 @@ export class UltTree extends LitElement {
         : !secret && this.cardTab === "stats"
           ? this.renderStatsTab(t)
           : html`${secret
-        ? html`<p style="font-size:14px;line-height:1.5;margin:0">${desc}</p>`
-        : html`<p style="font-size:13.5px;line-height:1.5;margin:0">${desc}</p>
-            ${casts.map((c) => this.renderCast(c, hr))}
-            ${locked && def && !owned
-              ? html`${hr}
-                  <div style="font-size:13px">
-                    <div style="margin-bottom:8px">
-                      🏆
-                      ${translateText(`achievements.${def.achievement}.title`)}
-                      —
-                      <span style="opacity:.8"
-                        >${translateText(
-                          `achievements.${def.achievement}.desc`,
-                        )}</span
-                      >
-                      ${info
-                        ? html`<div
-                              style="margin-top:6px;height:6px;border-radius:3px;background:rgba(0,0,0,.1);overflow:hidden"
+              ? html`<p style="font-size:14px;line-height:1.5;margin:0">
+                  ${desc}
+                </p>`
+              : html`<p style="font-size:13.5px;line-height:1.5;margin:0">
+                    ${desc}
+                  </p>
+                  ${casts.map((c) => this.renderCast(c, hr))}
+                  ${locked && def && !owned
+                    ? html`${hr}
+                        <div style="font-size:13px">
+                          <div style="margin-bottom:8px">
+                            🏆
+                            ${translateText(
+                              `achievements.${def.achievement}.title`,
+                            )}
+                            —
+                            <span style="opacity:.8"
+                              >${translateText(
+                                `achievements.${def.achievement}.desc`,
+                              )}</span
                             >
-                              <div
-                                style="height:100%;width:${pct}%;background:var(--t-red,#c0392b)"
-                              ></div>
-                            </div>
+                            ${info
+                              ? html`<div
+                                    style="margin-top:6px;height:6px;border-radius:3px;background:rgba(0,0,0,.1);overflow:hidden"
+                                  >
+                                    <div
+                                      style="height:100%;width:${pct}%;background:var(--t-red,#c0392b)"
+                                    ></div>
+                                  </div>
+                                  <div
+                                    style="font-size:11px;opacity:.7;margin-top:2px"
+                                  >
+                                    ${info.progress}/${info.threshold}
+                                  </div>`
+                              : ""}
                             <div
-                              style="font-size:11px;opacity:.7;margin-top:2px"
+                              style="font-size:11px;opacity:.65;margin-top:5px"
                             >
-                              ${info.progress}/${info.threshold}
-                            </div>`
-                        : ""}
-                      <div style="font-size:11px;opacity:.65;margin-top:5px">
-                        ⚠️
-                        ${L(
-                          "Считаются только онлайн-матчи (одиночка и полигон — нет); ключи за победы и захваты — при 2+ живых игроках.",
-                          "Online matches only (singleplayer and the test ground don't count); win/capture keys need 2+ live players.",
-                        )}
-                      </div>
-                    </div>
-                    <div
-                      style="text-align:center;font-size:12px;opacity:.6;margin:2px 0 8px"
+                              ⚠️
+                              ${L(
+                                "Считаются только онлайн-матчи (одиночка и полигон — нет); ключи за победы и захваты — при 2+ живых игроках.",
+                                "Online matches only (singleplayer and the test ground don't count); win/capture keys need 2+ live players.",
+                              )}
+                            </div>
+                          </div>
+                          <div
+                            style="text-align:center;font-size:12px;opacity:.6;margin:2px 0 8px"
+                          >
+                            ${L("— или —", "— or —")}
+                          </div>
+                          ${this.loggedIn
+                            ? html`<button
+                                class="t-btn"
+                                ?disabled=${this.busy}
+                                @click=${() => this.buy(t)}
+                                style="font-weight:800;padding:9px 16px;border:2px solid var(--t-ink,#2b2a24);background:var(--t-ink,#2b2a24);color:#fff;cursor:pointer;width:100%"
+                              >
+                                ${L(
+                                  `Открыть за ${def.pricePts} 💎`,
+                                  `Unlock for ${def.pricePts} 💎`,
+                                )}
+                              </button>`
+                            : html`<button
+                                class="t-btn"
+                                @click=${() => softGo("/settings")}
+                                style="font-weight:800;padding:9px 16px;border:2px solid var(--t-ink,#2b2a24);background:var(--t-ink,#2b2a24);color:#fff;cursor:pointer;width:100%"
+                              >
+                                ${L(
+                                  `Войти и открыть за ${def.pricePts} 💎`,
+                                  `Log in to unlock for ${def.pricePts} 💎`,
+                                )}
+                              </button>`}
+                        </div>`
+                    : ""}
+                  ${locked && owned
+                    ? html`${hr}
+                        <div style="font-size:13px">
+                          ${info?.source === "purchase"
+                            ? L("Открыта ✓ (куплена)", "Unlocked ✓ (purchased)")
+                            : L(
+                                "Открыта ✓ (ачивкой)",
+                                "Unlocked ✓ (achievement)",
+                              )}
+                        </div>`
+                    : ""}
+                  <div style="margin-top:10px;font-size:12px">
+                    <a
+                      href="/wiki/ult/${meta.key}"
+                      @click=${(e: Event) => {
+                        if (softGo(`/wiki/ult/${meta.key}`)) e.preventDefault();
+                      }}
+                      style="color:var(--t-red,#c0392b);font-weight:700"
+                      >${L("Подробнее в вики →", "More in the wiki →")}</a
                     >
-                      ${L("— или —", "— or —")}
-                    </div>
-                    ${this.loggedIn
-                      ? html`<button
-                          class="t-btn"
-                          ?disabled=${this.busy}
-                          @click=${() => this.buy(t)}
-                          style="font-weight:800;padding:9px 16px;border:2px solid var(--t-ink,#2b2a24);background:var(--t-ink,#2b2a24);color:#fff;cursor:pointer;width:100%"
-                        >
-                          ${L(
-                            `Открыть за ${def.pricePts} 💎`,
-                            `Unlock for ${def.pricePts} 💎`,
-                          )}
-                        </button>`
-                      : html`<button
-                          class="t-btn"
-                          @click=${() => softGo("/settings")}
-                          style="font-weight:800;padding:9px 16px;border:2px solid var(--t-ink,#2b2a24);background:var(--t-ink,#2b2a24);color:#fff;cursor:pointer;width:100%"
-                        >
-                          ${L(
-                            `Войти и открыть за ${def.pricePts} 💎`,
-                            `Log in to unlock for ${def.pricePts} 💎`,
-                          )}
-                        </button>`}
-                  </div>`
-              : ""}
-            ${locked && owned
-              ? html`${hr}
-                  <div style="font-size:13px">
-                    ${info?.source === "purchase"
-                      ? L("Открыта ✓ (куплена)", "Unlocked ✓ (purchased)")
-                      : L("Открыта ✓ (ачивкой)", "Unlocked ✓ (achievement)")}
-                  </div>`
-              : ""}
-            <div style="margin-top:10px;font-size:12px">
-              <a
-                href="/wiki/ult/${meta.key}"
-                @click=${(e: Event) => {
-                  if (softGo(`/wiki/ult/${meta.key}`)) e.preventDefault();
-                }}
-                style="color:var(--t-red,#c0392b);font-weight:700"
-                >${L("Подробнее в вики →", "More in the wiki →")}</a
-              >
-            </div>`}`}
+                  </div>`}`}
     </div>`;
   }
 
@@ -897,17 +910,15 @@ export class UltTree extends LitElement {
   }
 
   /** Три числа и дельта — общий блок вкладки «Статистика». */
-  private renderStatNumbers(
-    d: UltStatsData,
-    row: UltStatRow,
-  ): TemplateResult {
+  private renderStatNumbers(d: UltStatsData, row: UltStatRow): TemplateResult {
     const delta = ultDelta(d, row);
     const share =
       d.picksTotal > 0 ? Math.round((row.picks / d.picksTotal) * 1000) / 10 : 0;
-    const cell = (v: string, label: string) => html`<div>
-      <div style="font-weight:800;font-size:19px;line-height:1.2">${v}</div>
-      <div style="font-size:11px;opacity:.6;margin-top:2px">${label}</div>
-    </div>`;
+    const cell = (v: string, label: string) =>
+      html`<div>
+        <div style="font-weight:800;font-size:19px;line-height:1.2">${v}</div>
+        <div style="font-size:11px;opacity:.6;margin-top:2px">${label}</div>
+      </div>`;
     return html`<div>
       <div style="display:flex;gap:22px;flex-wrap:wrap">
         ${cell(`${row.winRate}%`, L("винрейт", "win rate"))}
@@ -923,18 +934,17 @@ export class UltTree extends LitElement {
               )}</span
             >`
           : html`<span
-              style="font-weight:800;color:${delta >= 0
-                ? "#2e7d32"
-                : "var(--t-red,#c0392b)"}"
-              >${delta > 0 ? "+" : ""}${delta}
-              ${L("п.п.", "pp")}</span
-            >
-            <span style="opacity:.6"
-              >${L(
-                "к среднему по выбравшим ульту",
-                "vs. the average picked ultimate",
-              )}</span
-            >`}
+                style="font-weight:800;color:${delta >= 0
+                  ? "#2e7d32"
+                  : "var(--t-red,#c0392b)"}"
+                >${delta > 0 ? "+" : ""}${delta} ${L("п.п.", "pp")}</span
+              >
+              <span style="opacity:.6"
+                >${L(
+                  "к среднему по выбравшим ульту",
+                  "vs. the average picked ultimate",
+                )}</span
+              >`}
       </div>
     </div>`;
   }

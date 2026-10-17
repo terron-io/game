@@ -8,6 +8,7 @@
  * (fallout light reads heat). Shared heat textures come from GPUResources.
  */
 
+import { mapLayout, uploadMapRows } from "./MapLayout";
 import type { RenderSettings } from "../RenderSettings";
 import {
   createFullscreenQuad,
@@ -54,10 +55,13 @@ export class HeatManager {
   /** Accumulated decay since heatActive was last set true. */
   private decayAccumulated = 0;
 
-  // Decay program
-  private decayProg: WebGLProgram;
-  private uDecayMapSize: WebGLUniformLocation;
-  private uDecayAmount: WebGLUniformLocation;
+  // Decay program. terron ПЕРФ (04.10): собирается при ПЕРВОЙ ядерке
+  // (ensureFullSize), а не на экране загрузки — до неё updateHeat не гоняется,
+  // а синхронная компиляция стоила ~0.5 с сборки рендера (slow_renderer_build,
+  // фаза «п:heatManager»). Шейдер в прогреве не участвует, поэтому был промахом.
+  private decayProg: WebGLProgram | null = null;
+  private uDecayMapSize: WebGLUniformLocation | null = null;
+  private uDecayAmount: WebGLUniformLocation | null = null;
 
   // Geometry
   private quadVao: WebGLVertexArrayObject;
@@ -98,20 +102,32 @@ export class HeatManager {
     this.prevTileFbo = this.createFboFor(this.prevTileTex);
     this.tileTexReadFbo = this.createFboFor(tileTex);
 
-    // Decay program (tile-space, combined transition + decay)
-    this.decayProg = createProgram(
-      gl,
-      fullscreenNoUvVertSrc,
-      shaderSrc(heatDecayFragSrc, TILE_DEFINES),
-    );
-    this.uDecayMapSize = gl.getUniformLocation(this.decayProg, "uMapSize")!;
-    this.uDecayAmount = gl.getUniformLocation(this.decayProg, "uDecay")!;
-    gl.useProgram(this.decayProg);
-    gl.uniform1i(gl.getUniformLocation(this.decayProg, "uHeatTex"), 0);
-    gl.uniform1i(gl.getUniformLocation(this.decayProg, "uTileTex"), 1);
-    gl.uniform1i(gl.getUniformLocation(this.decayProg, "uPrevTileTex"), 2);
-
     this.quadVao = createFullscreenQuad(gl);
+  }
+
+  /**
+   * terron 15.10: исходники программы распада — для прогрева в простое
+   * (`GPURenderer.warmLazyPasses`). Без него первая ядерка в полёте собирала
+   * шейдер синхронно прямо в ходе (perf_summary: «upload:rings» на iOS
+   * p90 ≈ 590 мс). Текстуры по-прежнему разворачиваются только при ядерке.
+   */
+  static decayProgramSources(): readonly [string, string] {
+    return [fullscreenNoUvVertSrc, shaderSrc(heatDecayFragSrc, TILE_DEFINES)];
+  }
+
+  /** Decay program (tile-space, combined transition + decay) — лениво. */
+  private buildDecayProgram(): void {
+    if (this.decayProg !== null) return;
+    const gl = this.gl;
+    const [vertSrc, fragSrc] = HeatManager.decayProgramSources();
+    const prog = createProgram(gl, vertSrc, fragSrc);
+    this.uDecayMapSize = gl.getUniformLocation(prog, "uMapSize");
+    this.uDecayAmount = gl.getUniformLocation(prog, "uDecay");
+    gl.useProgram(prog);
+    gl.uniform1i(gl.getUniformLocation(prog, "uHeatTex"), 0);
+    gl.uniform1i(gl.getUniformLocation(prog, "uTileTex"), 1);
+    gl.uniform1i(gl.getUniformLocation(prog, "uPrevTileTex"), 2);
+    this.decayProg = prog;
   }
 
   private createFboFor(tex: WebGLTexture): WebGLFramebuffer {
@@ -158,6 +174,7 @@ export class HeatManager {
   /** Развернуть heat-текстуры в полный размер (идемпотентно; первая ядерка). */
   ensureFullSize(): void {
     if (this.fullSize) return;
+    this.buildDecayProgram();
     this.fullSize = true;
     const gl = this.gl;
     const resize = (
@@ -171,8 +188,8 @@ export class HeatManager {
         gl.TEXTURE_2D,
         0,
         internalFormat,
-        this.mapW,
-        this.mapH,
+        mapLayout().texW, // terron 14.10: раскладка карты (MapLayout.ts)
+        mapLayout().texH,
         0,
         format,
         type,
@@ -217,13 +234,10 @@ export class HeatManager {
     if (this.pendingFullHeat) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.heatReadTex);
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
+      uploadMapRows(
+        gl,
         0,
-        0,
-        0,
-        mw,
-        mh,
+        mh - 1,
         gl.RED,
         gl.UNSIGNED_BYTE,
         this.pendingFullHeat,
@@ -253,7 +267,7 @@ export class HeatManager {
 
     // 4. Combined transition detection + decay (GPU ping-pong)
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.heatWriteFbo);
-    gl.viewport(0, 0, mw, mh);
+    gl.viewport(0, 0, mapLayout().texW, mapLayout().texH);
     gl.disable(gl.BLEND);
 
     gl.useProgram(this.decayProg);
@@ -287,12 +301,12 @@ export class HeatManager {
     gl.blitFramebuffer(
       0,
       0,
-      this.mapW,
-      this.mapH,
+      mapLayout().texW,
+      mapLayout().texH,
       0,
       0,
-      this.mapW,
-      this.mapH,
+      mapLayout().texW,
+      mapLayout().texH,
       gl.COLOR_BUFFER_BIT,
       gl.NEAREST,
     );
@@ -370,7 +384,7 @@ export class HeatManager {
 
   dispose(): void {
     const gl = this.gl;
-    gl.deleteProgram(this.decayProg);
+    if (this.decayProg !== null) gl.deleteProgram(this.decayProg);
     gl.deleteFramebuffer(this.heatFboA);
     gl.deleteFramebuffer(this.heatFboB);
     gl.deleteFramebuffer(this.prevTileFbo);

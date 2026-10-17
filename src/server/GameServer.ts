@@ -2,6 +2,7 @@ import ipAnonymize from "ip-anonymize";
 import { Logger } from "winston";
 import WebSocket from "ws";
 import { z } from "zod";
+import { goldenRewardFor } from "../client/GoldenReward";
 import { isAdminRole } from "../core/ApiSchemas";
 import { GameEnv } from "../core/configuration/Config";
 import {
@@ -58,7 +59,6 @@ import {
   persistMeta,
   persistTurn,
 } from "./GamePersistence";
-import { goldenRewardFor } from "../client/GoldenReward";
 import {
   capEventReward,
   disabledUltsFromEnv,
@@ -77,6 +77,26 @@ const KICK_REASON_ADMIN = "kick_reason.admin";
 const KICK_REASON_HOST_LEFT = "kick_reason.host_left";
 const KICK_REASON_TOO_MUCH_DATA = "kick_reason.too_much_data";
 const KICK_REASON_INVALID_MESSAGE = "kick_reason.invalid_message";
+
+/** 0 команд в архив не пишем (поле необязательное). */
+function aimCommandsOf(c: { aimCommands: number } | undefined) {
+  const n = c?.aimCommands ?? 0;
+  return n > 0 ? n : undefined;
+}
+
+/** Приказы, которые считаются «командой» в тест-кейсе прицельной схемы. */
+const AIM_COUNTED_INTENTS: ReadonlySet<string> = new Set([
+  "attack",
+  "boat",
+  "air_assault",
+  "build_unit",
+  "upgrade_structure",
+  "donate_gold",
+  "donate_troops",
+  "allianceRequest",
+  "breakAlliance",
+  "targetPlayer",
+]);
 
 export class GameServer {
   private sentDesyncMessageClients = new Set<ClientID>();
@@ -232,6 +252,11 @@ export class GameServer {
   private _hasPrestarted = false;
 
   private kickedPersistentIds: Set<string> = new Set();
+  // terron 04.10: порядок ВХОДА людей в лобби (persistentID, без повторов) —
+  // по нему выбирается, кто может убирать честных ботов (fairBotCommanderID).
+  // persistentID, а не порядок activeClients: реконнект переставляет клиента в
+  // конец списка, а право первого зашедшего от обрыва сети теряться не должно.
+  private joinOrderPids: string[] = [];
   private outOfSyncClients: Set<ClientID> = new Set();
 
   private isPaused = false;
@@ -399,6 +424,53 @@ export class GameServer {
       startTime: this._startTime,
       createdAt: this.createdAt,
     };
+  }
+
+  /**
+   * terron 04.10: кто может убрать честных ботов из лобби — ПЕРВЫЙ зашедший
+   * человек, который всё ещё в лобби (ушёл — право у следующего по порядку
+   * входа). Только до старта и только пока боты есть: после старта состав
+   * матча закреплён (боты в конфиге = одинаковая симуляция у всех клиентов).
+   */
+  public fairBotCommanderID(): ClientID | undefined {
+    if (this.hasStarted()) return undefined;
+    if ((this.gameConfig.fairBots?.length ?? 0) === 0) return undefined;
+    for (const pid of this.joinOrderPids) {
+      if (this.kickedPersistentIds.has(pid)) continue;
+      const c = this.activeClients.find((x) => x.persistentID === pid);
+      if (c) return c.clientID;
+    }
+    return undefined;
+  }
+
+  /**
+   * terron 04.10: убрать честного бота из лобби (интент kick_fair_bot).
+   * Возвращает причину отказа или "ok". Отказ не шлём игроку отдельно —
+   * кнопку видит только тот, у кого есть право (поле fairBotCommanderClientID).
+   */
+  public kickFairBot(
+    client: { clientID: ClientID; role: string | null },
+    bot: string,
+  ): "ok" | "started" | "not_commander" | "unknown_bot" {
+    if (this.hasStarted()) return "started";
+    const bots = this.gameConfig.fairBots ?? [];
+    if (!bots.includes(bot)) return "unknown_bot";
+    if (
+      client.clientID !== this.fairBotCommanderID() &&
+      !isAdminRole(client.role)
+    ) {
+      return "not_commander";
+    }
+    const rest = bots.filter((b) => b !== bot);
+    this.gameConfig.fairBots = rest.length > 0 ? rest : undefined;
+    this.log.info("fair bot kicked from lobby", {
+      gameID: this.id,
+      bot,
+      by: client.clientID,
+      left: rest.length,
+    });
+    this.broadcastLobbyInfo();
+    return "ok";
   }
 
   private get lobbyCreatorID(): ClientID | undefined {
@@ -571,6 +643,9 @@ export class GameServer {
     this.websockets.add(client.ws);
     this.persistentIdToClientId.set(client.persistentID, client.clientID);
     this.activeClients.push(client);
+    if (!this.joinOrderPids.includes(client.persistentID)) {
+      this.joinOrderPids.push(client.persistentID);
+    }
     this.noteEventPeak();
     client.lastPing = Date.now();
     this.markClientDisconnected(client.clientID, false);
@@ -628,6 +703,7 @@ export class GameServer {
       client.username = identityUpdate.username;
       client.clanTag = identityUpdate.clanTag;
     }
+    this.noteRejoin(client);
     client.lastPing = Date.now();
     this.markClientDisconnected(client.clientID, false);
 
@@ -639,6 +715,17 @@ export class GameServer {
       this.sendStartGameMsg(client.ws, lastTurn);
     }
     return true;
+  }
+
+  /**
+   * terron 15.10: засчитать возвращение в идущий матч (тест-кейс «свернул и
+   * вернулся»). Считаем только НОВЫЙ сокет (F5, обрыв, убитое системой
+   * приложение) — rejoin по тому же сокету клиент шлёт на старте матча и при
+   * догоне, это не возвращение. В лобби не считаем.
+   */
+  private noteRejoin(client: Client): void {
+    if (!this._hasStarted) return;
+    client.rejoins++;
   }
 
   private addListeners(client: Client) {
@@ -701,6 +788,14 @@ export class GameServer {
               ...clientMsg.intent,
               clientID: client.clientID,
             };
+            // terron 15.10 вечер: команды из прицельной схемы /ui (тест-кейс).
+            if (
+              client.aimLayout !== undefined &&
+              client.aimLayout !== "classic" &&
+              AIM_COUNTED_INTENTS.has(stampedIntent.type)
+            ) {
+              client.aimCommands++;
+            }
             switch (stampedIntent.type) {
               // terron: ЗАМКИ НА УЛЬТЫ — закрытую ульту (реестр LOCKED_ULTIMATES)
               // можно выбрать/строить только с владением на аккаунте. Проверка ДО
@@ -1037,6 +1132,18 @@ export class GameServer {
               }
               // terron: отмена отсчёта. Хостовый отсчёт отменяет только хост,
               // отсчёт игрока — любой участник.
+              // terron 04.10: первый зашедший убирает честного бота из лобби.
+              case "kick_fair_bot": {
+                const res = this.kickFairBot(client, stampedIntent.bot);
+                if (res !== "ok") {
+                  this.log.info("kick_fair_bot refused", {
+                    gameID: this.id,
+                    clientID: client.clientID,
+                    reason: res,
+                  });
+                }
+                return;
+              }
               case "cancel_start": {
                 if (this.startCountdownEndsAt === null) return;
                 if (
@@ -1074,6 +1181,21 @@ export class GameServer {
                 this.log.info(`Game ${this.isPaused ? "paused" : "resumed"}`, {
                   clientID: client.clientID,
                   gameID: this.id,
+                });
+                break;
+              }
+              // terron 14.10: ПОЗДНИЙ ВХОД — только для зашедших ПОСЛЕ старта
+              // (в стартовом ростере их нет). Имя и клан-тег ставим сами из
+              // соединения: сим создаёт игрока из этого интента, верить
+              // присланному клиентом имени нельзя.
+              case "late_join": {
+                // Стартовым игрокам тоже можно: сим откажет, если игрок уже
+                // заспавнился, а не успевший к спавну возьмёт племя.
+                if (!this._hasStarted || this.isPaused) return;
+                this.addIntent({
+                  ...stampedIntent,
+                  username: client.username,
+                  clanTag: client.clanTag ?? null,
                 });
                 break;
               }
@@ -1136,6 +1258,10 @@ export class GameServer {
             } catch {
               /* битый снимок — просто игнорируем */
             }
+            break;
+          }
+          case "aim_layout": {
+            client.aimLayout = clientMsg.layout;
             break;
           }
           case "input_mode": {
@@ -2027,6 +2153,13 @@ export class GameServer {
     return GamePhase.Active;
   }
 
+  // terron 06.10: победитель объявлен и матч ушёл в архив, но на сервере он
+  // живёт, пока кто-то сидит на экране итогов. Ссылка /game/<id> в это время
+  // должна вести в реплей, а не в живой матч с догоном (репорт boom871 04.10).
+  hasWinner(): boolean {
+    return this.winner !== null;
+  }
+
   hasStarted(): boolean {
     return this._hasStarted || this._hasPrestarted;
   }
@@ -2055,6 +2188,7 @@ export class GameServer {
       startCountdownStarter: this.startCountdownEndsAt
         ? this.startCountdownStarter
         : undefined,
+      fairBotCommanderClientID: this.fairBotCommanderID(),
     };
   }
 
@@ -2250,6 +2384,9 @@ export class GameServer {
           // device по UA (фолбэк), inputMode по живым тач/мышь-событиям.
           device: this.allClients.get(player.clientID)?.device,
           inputMode: this.allClients.get(player.clientID)?.inputMode,
+          // terron 15.10: возвращения в матч (тест-кейс тестеров).
+          rejoins: this.allClients.get(player.clientID)?.rejoins || undefined,
+          aimCommands: aimCommandsOf(this.allClients.get(player.clientID)),
         } satisfies PlayerRecord;
       },
     );

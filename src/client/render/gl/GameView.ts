@@ -37,7 +37,6 @@ import type {
   GameViewEventType,
   RadialMenuItem,
 } from "./Events";
-import { FRESH_CANVAS_AFTER_MS, swapInFreshCanvas } from "./FreshCanvas";
 import type { SpawnCenter } from "./passes/SpawnOverlayPass";
 import type { RendererIntegritySnapshot } from "./passes/TerritoryPass";
 import type { AttackTroopLabel } from "./passes/WorldTextPass";
@@ -50,6 +49,14 @@ import type { VisualStyle } from "./VisualStyles";
 let contextLossNo = 0;
 let lastContextLossAt = 0;
 const CONTEXT_LOSS_SERIES_MS = 10 * 60_000;
+/**
+ * terron 04.10: сколько ждём, что браузер сам вернёт графику, прежде чем
+ * предложить «Лёгкую графику и перезагрузку». Было 10 с плюс попытка «нового
+ * холста» через 2.5 с — та спасала 1 раз из 116 (к тому моменту Chrome уже
+ * блокировал WebGL сайту), а игрок смотрел на белую карту. Браузер, если
+ * возвращает контекст, делает это за 1–3 с (165 успехов за неделю).
+ */
+export const GL_STUCK_OFFER_MS = 4_000;
 
 // terron 25.09: телеметрия восстановления. Неделя до правки: у 200 из 378
 // первых потерь вторая пришла меньше чем через 10 с — пересборка шла через
@@ -101,7 +108,7 @@ export function browserTag(ua: string): string {
   return `${name}${m[1]}`;
 }
 
-function reportRestore(via: "restored" | "fresh" | "failed" | "giveup"): void {
+function reportRestore(via: "restored" | "failed" | "giveup"): void {
   const ms = lastLossPerfMs
     ? Math.round(performance.now() - lastLossPerfMs)
     : null;
@@ -255,10 +262,6 @@ export class GameView {
   // broken» 12.07). Теперь: телеметрия в /admin/ios + тост + если restore не
   // пришёл за 10с — предлагаем перезагрузку (реджойн в матч работает).
   private ctxRestoreTimer: number | null = null;
-  // terron 13.09: браузер не вернул графику за FRESH_CANVAS_AFTER_MS — строим
-  // рендер на новом холсте (FreshCanvas). Исходный холст удаляет раннер, свой
-  // новый — мы в dispose().
-  private freshTimer: number | null = null;
   private readonly originalCanvas: HTMLCanvasElement;
   private disposed = false;
 
@@ -343,12 +346,6 @@ export class GameView {
       ),
       "error",
     );
-    // terron 13.09: первая потеря — ждём браузер недолго, дальше новый холст.
-    if (this.freshTimer !== null) clearTimeout(this.freshTimer);
-    this.freshTimer =
-      decision === "rebuild-safe"
-        ? window.setTimeout(this.recoverOnFreshCanvas, FRESH_CANVAS_AFTER_MS)
-        : null;
     if (this.ctxRestoreTimer !== null) clearTimeout(this.ctxRestoreTimer);
     this.ctxRestoreTimer = window.setTimeout(() => {
       this.ctxRestoreTimer = null;
@@ -356,7 +353,7 @@ export class GameView {
       reportIos("webgl_context_stuck", {});
       reportRestore("failed");
       offerGraphicsHelp("stuck");
-    }, 10_000);
+    }, GL_STUCK_OFFER_MS);
   };
 
   /**
@@ -371,10 +368,6 @@ export class GameView {
     if (this.ctxRestoreTimer !== null) {
       clearTimeout(this.ctxRestoreTimer);
       this.ctxRestoreTimer = null;
-    }
-    if (this.freshTimer !== null) {
-      clearTimeout(this.freshTimer);
-      this.freshTimer = null;
     }
     // terron 21.07: событие «restored» пришло, но на слабом Intel после сброса
     // D3D-устройства getContext всё равно может вернуть null → initRenderer
@@ -406,39 +399,6 @@ export class GameView {
     this.emit("contextrestored", { type: "restored" });
     reportIos("webgl_context_restored", {});
     reportRestore("restored");
-    toast(L("Графика восстановлена", "Graphics recovered"), "success");
-  };
-
-  /**
-   * terron 13.09: браузер не вернул контекст — пересобираем рендер на НОВОМ
-   * холсте (FreshCanvas). Только после ПЕРВОЙ потери: вторая = GL не трогаем
-   * (ContextLossPolicy), иначе Chrome заблокирует WebGL сайту. Не вышло —
-   * остаётся таймер «графика не восстановилась» с предложением перезагрузки.
-   */
-  private recoverOnFreshCanvas = (): void => {
-    this.freshTimer = null;
-    if (this.disposed || this.renderer !== null) return;
-    if (contextLossDecision(contextLossNo) === "give-up") return;
-    const old = this.canvas;
-    this.detachCanvas(old);
-    const fresh = swapInFreshCanvas(old);
-    this.canvas = fresh;
-    this.attachCanvas(fresh);
-    try {
-      this.initRenderer();
-    } catch (e) {
-      reportIos("webgl_context_fresh_failed", {
-        errMsg: String((e as Error)?.message ?? e),
-      });
-      return;
-    }
-    if (this.ctxRestoreTimer !== null) {
-      clearTimeout(this.ctxRestoreTimer);
-      this.ctxRestoreTimer = null;
-    }
-    this.emit("contextrestored", { type: "restored" });
-    reportIos("webgl_context_fresh", {});
-    reportRestore("fresh");
     toast(L("Графика восстановлена", "Graphics recovered"), "success");
   };
 
@@ -596,8 +556,14 @@ export class GameView {
     trailState: Uint8Array,
     dirtyRowMin: number,
     dirtyRowMax: number,
+    dirtyRows?: Uint8Array | null,
   ): void {
-    this.renderer?.uploadLiveTrailDelta(trailState, dirtyRowMin, dirtyRowMax);
+    this.renderer?.uploadLiveTrailDelta(
+      trailState,
+      dirtyRowMin,
+      dirtyRowMax,
+      dirtyRows,
+    );
   }
   // terron: скины пепла — «чей пепел» (smallID | skinIdx<<12) per tile.
   uploadFalloutOwners(
@@ -675,8 +641,8 @@ export class GameView {
   setPlayerSpawn(smallID: number, x: number, y: number): void {
     this.renderer?.setPlayerSpawn(smallID, x, y);
   }
-  uploadRailroadState(data: Uint8Array): void {
-    this.renderer?.uploadRailroadState(data);
+  uploadRailroadState(data: Uint8Array, dirtyRows?: Uint8Array | null): void {
+    this.renderer?.uploadRailroadState(data, dirtyRows);
   }
   markUnitsDirty(): void {
     this.renderer?.markUnitsDirty();
@@ -725,6 +691,11 @@ export class GameView {
     this.renderer?.applyTerrainDelta(refs, terrainBytes);
   }
   /** Вся карта рельефа одним вызовом — только для перезаливки после потери контекста. */
+  /** Строки рельефа участками [y0, y1, …] из массива карты (смена рельефа). */
+  applyTerrainRows(terrainBytes: Uint8Array, rowRuns: readonly number[]): void {
+    this.renderer?.applyTerrainRows(terrainBytes, rowRuns);
+  }
+
   uploadFullTerrain(terrainBytes: Uint8Array): void {
     this.renderer?.uploadFullTerrain(terrainBytes);
   }
@@ -899,10 +870,6 @@ export class GameView {
     if (this.ctxRestoreTimer !== null) {
       clearTimeout(this.ctxRestoreTimer);
       this.ctxRestoreTimer = null;
-    }
-    if (this.freshTimer !== null) {
-      clearTimeout(this.freshTimer);
-      this.freshTimer = null;
     }
     this.disposed = true;
     this.resizeObs?.disconnect();

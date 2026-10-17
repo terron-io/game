@@ -435,6 +435,23 @@ export function victoryHoldSeconds(
 export const TERRON_SPAWN_RECT_HALF_W = 4; // ширина флага = 9 тайлов
 export const TERRON_SPAWN_RECT_HALF_H = 2; // высота флага = 5 тайлов
 
+/* ─── terron 01.10: ПОТОЛОК НАСЕЛЕНИЯ — ГОРОДА ×2, ЗЕМЛЯ СЛАБЕЕ ───────────────
+ * Запрос беты: «города 25к → 50к, территория послабее ради баланса». Потолок =
+ * 2·(тайлы^E·1000 + 50 000) + уровни городов · CITY. Замер на 7 прод-матчах
+ * (снимки людей по минутам): до правки города давали 23–50 % потолка.
+ * Землю ослабляем СТЕПЕНЬЮ, а не множителем: маленькой стране (начало матча)
+ * почти ничего не меняется (медиана 2-й минуты −3 %), огромная империя без
+ * городов теряет ~28 %, застройщик к 10-й минуте получает до +40 %.
+ * Племена (Bot) остаются на прежней степени — городов у них нет, иначе
+ * они стали бы на 20–30 % слабее и поменялся бы ранний разгон.
+ */
+/** Прибавка потолка населения за КАЖДЫЙ уровень города (в UI /10 → «50к»). */
+export const TERRON_CITY_TROOP_INCREASE = 500_000;
+/** Степень территории в потолке населения людей и наций (апстрим 0.6). */
+export const TERRON_TERRITORY_TROOP_EXPONENT = 0.55;
+/** Степень территории у племён — апстримовая, не трогаем. */
+export const TERRON_TRIBE_TERRITORY_TROOP_EXPONENT = 0.6;
+
 /**
  * Сколько секунд длится фаза выбора точки спавна (после загрузки карты,
  * когда «выберите стартовое местоположение»).
@@ -450,7 +467,7 @@ export const TERRON_SPAWN_PHASE_TURNS = TERRON_SPAWN_PHASE_SECONDS * 10;
 export const TERRON_SPAWN_PHASE_PVP_SECONDS = 25;
 export const TERRON_SPAWN_PHASE_PVP_TURNS = TERRON_SPAWN_PHASE_PVP_SECONDS * 10;
 
-/** Грейс ПОСЛЕ старта: ещё можно заспавниться (проебал своё время — всё равно сыграешь). */
+/** Грейс ПОСЛЕ старта: ещё можно заспавниться (упустил своё время — всё равно сыграешь). */
 // terron: автосмерть наций-огрызков (репорты 17.07 «видно противника, а
 // захватить нечего»): нация, ужатая до ≤ N тайлов (микро-острова), капитулирует.
 export const TERRON_NATION_MIN_TILES = 10;
@@ -466,6 +483,18 @@ export const TERRON_NATION_COLLAPSE_MIN_PEAK = 500;
 export const TERRON_NATION_COLLAPSE_FRAC = 0.05;
 
 export const TERRON_SPAWN_GRACE_SECONDS = 5;
+
+// terron 14.10: ПОЗДНИЙ ВХОД — зашедший в идущий матч берёт под контроль живое
+// племя (LateJoinExecution). Защита новичка — 30 с (решение владельца), захват
+// земли кольцами от точки клика — 1.5 с (это и есть анимация на карте).
+export const TERRON_LATE_JOIN_IMMUNITY_TICKS = 30 * 10;
+export const TERRON_LATE_JOIN_ANIM_TICKS = 15;
+// terron 15.10 вечер (tomsrn в бете: «золото съеденного племени испаряется, а
+// стартуешь с нуля»; владелец: «сумма от того, какое племя выбрал, чтобы скилл
+// ролял»): зашедшему — ВСЁ золото племени + надбавка за каждую клетку его земли.
+// Золото у племён копится с одной скоростью (50/тик, не от размера), поэтому
+// одно оно выбор не различает — различает земля: большое племя = больше денег.
+export const TERRON_LATE_JOIN_GOLD_PER_TILE = 100n;
 export const TERRON_SPAWN_GRACE_TURNS = TERRON_SPAWN_GRACE_SECONDS * 10;
 
 // terron 29.09: НЕ ДАВАТЬ ЛИПНУТЬ (решение владельца: «ставить спавн в радиусе
@@ -841,11 +870,23 @@ export const TERRON_FOG_VISION_RADIUS = 12;
 export function effectiveSpawnPhaseTurns(
   baseTurns: number,
   humanCount: number,
+  gameConfig?: { eventEvening?: string } | null,
 ): number {
-  return humanCount > 1
-    ? Math.max(baseTurns, TERRON_SPAWN_PHASE_PVP_TURNS)
-    : baseTurns;
+  const base =
+    humanCount > 1
+      ? Math.max(baseTurns, TERRON_SPAWN_PHASE_PVP_TURNS)
+      : baseTurns;
+  // terron 30.09: командный вечерний — +30 с, чтобы команда успела договориться
+  // (решение владельца). Конфиг у всех клиентов один → детерминизм цел.
+  return eveningOf(gameConfig) === "team"
+    ? base + TERRON_EVENING_TEAM_EXTRA_SPAWN_TURNS
+    : base;
 }
+
+/** Добавка к фазе спавна командного вечернего алмазного. */
+export const TERRON_EVENING_TEAM_EXTRA_SPAWN_SECONDS = 30;
+export const TERRON_EVENING_TEAM_EXTRA_SPAWN_TURNS =
+  TERRON_EVENING_TEAM_EXTRA_SPAWN_SECONDS * 10;
 
 /**
  * terron: авиация — иммунитет десантного плацдарма от авто-схлопывания окружением.
@@ -878,6 +919,64 @@ export const TERRON_AIRBORNE_LANDING_FACTOR = 0.5;
 // свободный, а если готовых нет — запуск недоступен). 50 тиков = 5с (10 тиков/с).
 // Спека: airport.md. Ср. Config.SiloCooldown()=90 (у шахт свой).
 export const TERRON_AIRPORT_DRONE_COOLDOWN_TICKS = 50;
+
+/**
+ * terron 12.10: УРОВНИ АЭРОПОРТА (решение владельца в бете 12.10: «самолётиков
+ * слишком много», «дроны имба», «никаких одновременных запусков»).
+ *  • 1-й уровень — только торговые рейсы; 2-й — ещё и десант; 3-й — ещё и дроны.
+ *  • Дрон у аэропорта ОДИН: уровень не копит заряды (у шахт и ПВО копит).
+ *    Каждый уровень сверх 3-го ускоряет перезарядку на STEP, но не быстрее MIN.
+ *  • Самолёт с аэропорта N-го уровня везёт груз ×N: качать = то же золото, что
+ *    строить новые, но в небе меньше бортов. Плюс все рейсы вдвое реже и вдвое
+ *    богаче (FLIGHT_RARITY).
+ *  • Ульта «Рой»: дроны пускает аэропорт любого уровня.
+ */
+export const TERRON_AIRPORT_LANDING_LEVEL = 2;
+export const TERRON_AIRPORT_DRONE_LEVEL = 3;
+export const TERRON_AIRPORT_DRONE_COOLDOWN_STEP_TICKS = 10;
+export const TERRON_AIRPORT_DRONE_COOLDOWN_MIN_TICKS = 20;
+export const TERRON_AIRPORT_FLIGHT_RARITY = 2;
+
+/**
+ * terron 12.10: РАДИУС ПВО НА ТИР ВЫШЕ (решение владельца в бете 12.10: «чтобы
+ * отбить водородку за 5M, нужно ПВО 5–7 уровня, иначе радиус бомбы больше
+ * радиуса ПВО»). Формула апстрима 150 − 480/(уровень+5) сдвинута на TIER_SHIFT:
+ * 1-й ≈ 81 (было 70), 4-й ≈ 102 (было 97) — водородку (внешний 100) закрывает
+ * 4-й уровень вместо 5-го. ОДИН источник для сима, ИИ и кругов на карте.
+ */
+export const TERRON_SAM_RANGE_MAX = 150;
+export const TERRON_SAM_RANGE_TIER_SHIFT = 1;
+export function samRangeForLevel(level: number): number {
+  return TERRON_SAM_RANGE_MAX - 480 / (level + 5 + TERRON_SAM_RANGE_TIER_SHIFT);
+}
+
+/** Перезарядка дрона у аэропорта этого уровня, тиков. */
+export function airportDroneCooldownTicks(level: number): number {
+  const extra = Math.max(0, Math.floor(level) - TERRON_AIRPORT_DRONE_LEVEL);
+  return Math.max(
+    TERRON_AIRPORT_DRONE_COOLDOWN_MIN_TICKS,
+    TERRON_AIRPORT_DRONE_COOLDOWN_TICKS -
+      extra * TERRON_AIRPORT_DRONE_COOLDOWN_STEP_TICKS,
+  );
+}
+
+/** Может ли аэропорт этого уровня пускать дронов (у владельца «Роя» — любой). */
+export function airportLevelLaunchesDrones(
+  level: number,
+  hasSwarm: boolean,
+): boolean {
+  return hasSwarm || level >= TERRON_AIRPORT_DRONE_LEVEL;
+}
+
+/** Во сколько раз груз борта больше базового: уровень × редкость рейсов. */
+export function airplaneCargoMult(level: number): number {
+  return Math.max(1, Math.floor(level)) * TERRON_AIRPORT_FLIGHT_RARITY;
+}
+
+/** Может ли аэропорт этого уровня отправлять десант. */
+export function airportLevelLandsTroops(level: number): boolean {
+  return level >= TERRON_AIRPORT_LANDING_LEVEL;
+}
 
 // terron: СТОЛИЦЫ — первый построенный игроком City становится столицей (золотой тинт)
 // и капает базовый доход. Выплата ВИДИМЫМИ КУСКАМИ: 5000 раз в 100 тиков (10с) =
@@ -1183,7 +1282,11 @@ export const TERRON_SPLIT_PEEL_MAX_PER_TICK = 400;
 // у жертвы → ~12К у нации). ×N делает отколовшуюся страну жизнеспособной. Кап —
 // сколько войск реально есть у жертвы (removeTroops сам ограничит).
 // 24.08 (решение владельца): нация-сепаратист рождается вдвое жирнее прежнего.
-export const TERRON_SPLIT_TROOP_MULT = 6;
+// 01.10 (репорт беты + решение владельца): жертва теряет ТОЛЬКО долю отколотой
+// земли (×1) — раньше ×6 снималось с неё целиком, и Раскол на 100 % обнулял
+// население почти любой страны меньше ~30 % карты. Сепаратист получает эту долю
+// ×TROOP_MULT (вторая доля — из воздуха) ПЛЮС все вложенные атакующим войска.
+export const TERRON_SPLIT_TROOP_MULT = 2;
 
 // terron: РЕВАНШИЗМ — при потере земель от исторического ПИКА наступление на
 // тебя ЗАМЕДЛЯЕТСЯ по всей территории (как бункеры, но по всей земле). Тематика:
@@ -1294,6 +1397,100 @@ export const TERRON_CAPTURED_ULT_SELFDESTRUCT_TICKS = 600;
  * не более PEACE_NATION_ALLIES нацио-союзов одновременно.
  */
 export const TERRON_PACT_COST = 15_000_000;
+
+/**
+ * terron 07.10: ПРОМЫШЛЕННЫЙ ШПИОНАЖ (new-units/SPY.md). Штаб — стандартный
+ * ульт-штаб (5M/10с). Пассив: пока штаб стоит, ЗАХВАЧЕННЫЕ чужие ульт-здания
+ * не самоуничтожаются (TERRON_CAPTURED_ULT_SELFDESTRUCT_TICKS не действует) —
+ * их пассивки работают, пока здания твои. Каст «Шпион» (5M) копирует себе
+ * активки выбранной ульты другого игрока: копия навсегда, применять — пока
+ * стоит штаб. Цена копии — за каждый каст «Шпиона», а не за украденное.
+ */
+export const TERRON_SPY_COST = 5_000_000;
+
+/**
+ * terron 07.10: ЛЕНД-ЛИЗ (решения владельца в бета-чате 07.10, new-units/LENDLEASE.md).
+ * Пока штаб стоит и игрок не «Изгой»:
+ *  • всё на DISCOUNT_PCT % дешевле — здания, апгрейды, юниты и касты;
+ *  • здания и апгрейды — в рассрочку: 1/INSTALLMENTS сразу, остальное равными
+ *    частями раз в INSTALLMENT_PERIOD_TICKS (за минуту). Платёж списывается
+ *    всегда, баланс может уйти в минус («опасность жизни в кредит»). Снесли
+ *    здание — долг остаётся;
+ *  • в слоте — случайная активка из всех ульт игры, применил — пришла новая.
+ * Предательство (метка предателя) делает «Изгоем» на OUTCAST_TICKS: ульта
+ * блокирована, недоплаченные здания стоят как недострой, доход от торговли с
+ * другими игроками режется на 30/20/10 % по минутам.
+ */
+export const TERRON_LENDLEASE_DISCOUNT_PCT = 20;
+export const TERRON_LENDLEASE_INSTALLMENTS = 6;
+export const TERRON_LENDLEASE_INSTALLMENT_PERIOD_TICKS = 10 * 10;
+/**
+ * Поставка не повторяет ни одну из стольких последних (решение владельца
+ * 07.10: «А Б А нельзя, А Б В А минимум»).
+ */
+export const TERRON_LENDLEASE_NO_REPEAT = 2;
+export const TERRON_OUTCAST_TICKS = 180 * 10;
+/** Длина одного уровня «Изгоя» (3 → 2 → 1). */
+export const TERRON_OUTCAST_LEVEL_TICKS = 60 * 10;
+/** Срез дохода от торговли за каждый уровень «Изгоя», %. */
+export const TERRON_OUTCAST_TRADE_CUT_PCT_PER_LEVEL = 10;
+
+/**
+ * terron 07.10: РОЙ (решения владельца в бета-чате 07.10, new-units/SWARM.md).
+ * Каст «Налёт роя»: слайдер атаки задаёт число дронов 1…MAX_DRONES (войска не
+ * тратятся), каждый стоит DRONE_COST. Дронов собирают до MAX_AIRPORTS ближайших
+ * своих аэропортов, по BUILD_TICKS на дрона; вылет из каждого рассчитан так,
+ * чтобы весь рой пришёл одновременно. Точки взрыва — случайны внутри круга
+ * радиусом swarmRadius(N). Пассив (12.10): дронов пускает аэропорт любого уровня.
+ */
+export const TERRON_SWARM_DRONE_COST = 500_000;
+export const TERRON_SWARM_MAX_DRONES = 10;
+export const TERRON_SWARM_MAX_AIRPORTS = 5;
+export const TERRON_SWARM_BUILD_TICKS = 7 * 10;
+/** Радиус круга налёта: ~10·√N тайлов (таблицей — сим без плавающей точки). */
+const SWARM_RADIUS = [10, 15, 18, 20, 23, 25, 27, 29, 30, 32] as const;
+export function swarmRadius(drones: number): number {
+  const n = Math.max(1, Math.min(TERRON_SWARM_MAX_DRONES, Math.floor(drones)));
+  return SWARM_RADIUS[n - 1];
+}
+/**
+ * terron 07.10: РЕАКТИВНЫЕ ДРОНЫ (решения владельца в бета-чате 07.10,
+ * new-units/JETDRONE.md). Каст — дрон за JETDRONE_COST: летит по прямой со
+ * скоростью ракеты (`defaultNukeSpeed`), взрыв в BLAST_MULT раз больше обычного
+ * дрона. Пассив штаба — ВСЕ дроны владельца (обычные, рой, реактивные):
+ * уворачиваются от ракеты ПВО с шансом DODGE_PCT % (ракета взрывается, заряд ПВО
+ * потрачен, дрон летит дальше) и стоят не дороже DRONE_PRICE_CAP.
+ */
+export const TERRON_JETDRONE_COST = 2_000_000;
+
+/**
+ * terron 07.10: РЕВАНШИЗМ — каст «Перевербовка» (идея tomsrn, решения владельца
+ * 07.10): статичная цена; все наземные атаки на кастера снимаются, половина
+ * войск — ему, половина — атакой назад (нет границы / высадка — всё ему).
+ */
+export const TERRON_RECRUITMENT_COST = 5_000_000;
+
+/**
+ * terron 07.10: РЕВАНШИЗМ v2 — каст «Учебники истории» (решение владельца 07.10).
+ * Страна-цель навсегда становится «давним врагом»: пока стоит монумент, атаки
+ * по ней эффективнее на BONUS_PCT % (меньше настоящей мести +50 %, с ней не
+ * складывается). Цена — как у прочих кастов ульт.
+ */
+export const TERRON_TEXTBOOKS_COST = 5_000_000;
+export const TERRON_TEXTBOOKS_BONUS_PCT = 20;
+export const TERRON_JETDRONE_BLAST_MULT = 2;
+export const TERRON_DRONE_DODGE_PCT = 25;
+export const TERRON_JETDRONES_DRONE_PRICE_CAP = 500_000;
+/** terron 12.10: пассив «Реактивных дронов» — свои дроны летят на столько % (с «Роя»). */
+export const TERRON_JETDRONES_SPEED_PCT = 120;
+
+/** Сколько дронов уйдёт при этой доле слайдера (0…1): 10 % → 1, 100 % → 10. */
+export function swarmDronesForRatio(ratio: number): number {
+  const n = Math.ceil(
+    Math.max(0, Math.min(1, ratio)) * TERRON_SWARM_MAX_DRONES,
+  );
+  return Math.max(1, Math.min(TERRON_SWARM_MAX_DRONES, n));
+}
 export const TERRON_PACT_RECAST_COOLDOWN_TICKS = 300 * 10;
 export const TERRON_PEACE_TRAITOR_TICKS = 60 * 10;
 export const TERRON_PEACE_NATION_ALLIES = 2;

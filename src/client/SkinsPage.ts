@@ -21,8 +21,17 @@ import {
   falloutSkinPreviewUrl,
   falloutSkinTitle,
 } from "./FalloutSkinPreview";
+import type { CustomSkinRef } from "../core/Schemas";
+import { launchSkinDemo } from "./SkinDemo";
+import {
+  clearSkinDraft,
+  loadSkinDraft,
+  saveSkinDraft,
+  type SkinDraft,
+} from "./SkinDraftStore";
 import { getPreviewGeo, renderSkinPreview } from "./SkinPreview";
 import { L, translateText } from "./Utils";
+import { offerTopup } from "./TopupOffer";
 
 const usernameKey = "username";
 
@@ -106,6 +115,19 @@ export class SkinsPage extends BaseModal {
   // ли он HD до правки. Ставит startEdit.
   private editFromCatalog = false;
   private editWasHd = false;
+
+  // terron 06.10: ЧЕРНОВИК (SkinDraftStore) — бросил скин недоделанным, вернулся
+  // (F5, другой день, демо-матч) → всё на месте: картинка, ползунки, имя.
+  @state() private draftRestored = false; // плашка «Купить / Сбросить»
+  @state() private dimHintOpen = false; // подсказка «что такое видимость»
+  private draftTimer = 0;
+  private draftSig = "";
+  private restoringDraft = false;
+  private restoreInFlight: Promise<void> | null = null;
+  // «эпоха» редактора: растёт при каждом явном действии (новый/правка/сброс),
+  // чтобы запоздавшее восстановление черновика не перетёрло свежий выбор.
+  private editorEpoch = 0;
+  private loadPromise: Promise<void> | null = null;
 
   private static readonly RAW_CAP = 4096; // потолок мастера (4K — храним как «формат скина»)
 
@@ -203,6 +225,8 @@ export class SkinsPage extends BaseModal {
             ${this.msg}
           </div>`
         : ""}
+      ${this.draftRestored && this.stagedUrl ? this.renderDraftBanner() : ""}
+
       ${this.renderEditor()}
 
       <h3 class="t-h3" style="margin-top:22px">
@@ -372,13 +396,22 @@ export class SkinsPage extends BaseModal {
                 ${L("Рендер превью…", "Rendering preview…")}
               </div>`}
         </div>
-        <button
-          class="t-btn"
-          style="margin-top:12px;width:100%"
-          @click=${() => this.closeCardPreview()}
-        >
-          ${L("Закрыть", "Close")}
-        </button>
+        <div style="display:flex;gap:8px;margin-top:12px">
+          <button
+            class="t-btn"
+            style="flex:1;background:var(--t-sheet);color:var(--t-ink)"
+            @click=${() => void this.tryOwnedInGame(s)}
+          >
+            ▶ ${L("В игре", "In game")}
+          </button>
+          <button
+            class="t-btn"
+            style="flex:1"
+            @click=${() => this.closeCardPreview()}
+          >
+            ${L("Закрыть", "Close")}
+          </button>
+        </div>
       </div>
     </div>`;
   }
@@ -450,7 +483,7 @@ export class SkinsPage extends BaseModal {
           : L("Создать свой скин", "Create your own skin")}
         ${editing
           ? html`<button
-              @click=${() => this.startNew()}
+              @click=${() => this.discardAndNew()}
               title=${L(
                 "выйти из правки и начать новый скин",
                 "leave editing and start a new skin",
@@ -470,7 +503,7 @@ export class SkinsPage extends BaseModal {
         >
           ${staged
             ? html`<div
-                  style="position:relative;width:100%;flex:1;min-height:300px;overflow:hidden;background:#5e7fa3;line-height:0"
+                  style="position:relative;width:100%;aspect-ratio:148/66;overflow:hidden;background:#5e7fa3;line-height:0"
                   @mousemove=${(e: MouseEvent) => this.onPreviewHover(e)}
                   @mouseleave=${() => this.onPreviewLeave()}
                 >
@@ -485,6 +518,14 @@ export class SkinsPage extends BaseModal {
                     style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"
                   ></canvas>
                 </div>
+                ${this.skinMode() === 4
+                  ? html`<div class="t-muted" style="font-size:12px;line-height:1.4">
+                      ${L(
+                        "Статичный режим растягивает картинку на ВСЮ карту — на своей территории ты видишь только её кусок (превью показывает это в масштабе карты).",
+                        "Static mode stretches the image over the WHOLE map — your territory shows only a piece of it (the preview shows this at map scale).",
+                      )}
+                    </div>`
+                  : ""}
                 ${this.origW > 0
                   ? html`<div style="font-size:12px;line-height:1.4">
                       <span class="t-muted"
@@ -643,9 +684,38 @@ export class SkinsPage extends BaseModal {
             ><span>${L("плитка", "tiled")}</span
             ><span>${L("статик", "static")}</span>
           </div>
-          <label class="t-label"
-            >${L("Видимость", "Opacity")}: <b>${this.dimPct}%</b></label
-          >
+          <div style="position:relative;display:flex;align-items:center;gap:6px">
+            <label class="t-label"
+              >${L("Видимость", "Opacity")}: <b>${this.dimPct}%</b></label
+            >
+            <button
+              type="button"
+              aria-label=${L("Что такое видимость", "What is opacity")}
+              @click=${() => (this.dimHintOpen = !this.dimHintOpen)}
+              @mouseenter=${() => (this.dimHintOpen = true)}
+              @mouseleave=${() => (this.dimHintOpen = false)}
+              style="width:16px;height:16px;padding:0;border-radius:50%;border:1px solid var(--t-line,rgba(0,0,0,.35));background:transparent;color:var(--t-ink);font:700 10px/1 system-ui,sans-serif;cursor:help;box-shadow:none;text-transform:none;display:inline-flex;align-items:center;justify-content:center"
+            >
+              ?
+            </button>
+            ${this.dimHintOpen
+              ? html`<div
+                  role="tooltip"
+                  style="position:absolute;left:0;top:calc(100% + 6px);z-index:20;width:min(280px,80vw);padding:10px 12px;background:var(--t-ink,#2b2a24);color:#f3ecd6;font:400 12px/1.45 system-ui,sans-serif;text-transform:none;letter-spacing:0;box-shadow:0 6px 20px rgba(0,0,0,.25)"
+                >
+                  ${L(
+                    "Насколько скин закрывает цвет твоей страны: 100% — видна только картинка, меньше — сквозь неё проступает цвет страны.",
+                    "How much the skin covers your country's colour: 100% shows only the picture, lower lets the country colour show through.",
+                  )}
+                  <div style="margin-top:6px;opacity:.75">
+                    ${L(
+                      "Но почти все игроки видят скины всегда на 100%: в настройках матча у них включено «Истинные цвета скинов». Если оно включено и у тебя, превью от этого ползунка не меняется.",
+                      "But almost everyone sees skins at 100%: “True skin colors” is on in their match settings. If it's on for you too, the preview won't change with this slider.",
+                    )}
+                  </div>
+                </div>`
+              : ""}
+          </div>
           <input
             type="range"
             min="30"
@@ -732,6 +802,18 @@ export class SkinsPage extends BaseModal {
                   ${coin("pts")})`
                 : html`${L("Создать", "Create")} (${this.hd ? 400 : 200}
                   ${coin("pts")})`}
+          </button>
+          <button
+            class="t-btn"
+            style="width:100%;background:var(--t-sheet);color:var(--t-ink)"
+            ?disabled=${this.busy !== "" || !staged || !this.stagedVisual}
+            title=${L(
+              "одиночный матч с этим ником и скином: без сети, ничего не засчитывается и не покупается",
+              "a solo match with this nick and skin: offline, nothing counts and nothing is bought",
+            )}
+            @click=${() => void this.tryInGame()}
+          >
+            ▶ ${L("Попробовать в игре — бесплатно", "Try it in game — free")}
           </button>
         </div>
       </div>`;
@@ -843,6 +925,7 @@ export class SkinsPage extends BaseModal {
   ): void {
     const reset = opts.reset ?? true;
     const replaced = opts.replaced ?? true;
+    this.editorEpoch++;
     const iw = img.naturalWidth;
     const ih = img.naturalHeight;
     // terron: защита от слишком вытянутых — соотношение не круче 2:1 (на территории
@@ -1047,12 +1130,22 @@ export class SkinsPage extends BaseModal {
    * не было вовсе, и редактор залипал на прошлом редактируемом скине.
    */
   public startNew(): void {
+    // черновик НОВОГО скина не выбрасываем: «создать» из магазина — ровно тот
+    // путь, которым человек возвращается к брошенному скину. Черновик ПРАВКИ
+    // сюда не тянем — иначе вернулся бы баг 25.08 «открылся прошлый скин».
+    this.resetEditor(false);
+    this.msg = "";
+    this.requestUpdate();
+    void this.restoreDraft(true);
+  }
+
+  /** «＋ Новый» в шапке редактора: явный отказ от текущего — черновик долой. */
+  private discardAndNew(): void {
     this.resetEditor();
     this.msg = "";
     this.requestUpdate();
   }
 
-  // полный сброс: убрать картинку, вернуться к зоне загрузки.
   /** Цена сохранения правки — тем же правилом, что спишет сервер. */
   private editPrice(): number {
     return skinEditPrice({
@@ -1063,9 +1156,17 @@ export class SkinsPage extends BaseModal {
     });
   }
 
-  private resetEditor(): void {
+  // полный сброс: убрать картинку, вернуться к зоне загрузки. clearDraft=false —
+  // только очистить экран (черновик в хранилище остаётся).
+  private resetEditor(clearDraft = true): void {
     this.editFromCatalog = false;
     this.editWasHd = false;
+    this.editorEpoch++;
+    clearTimeout(this.draftTimer);
+    this.draftSig = "";
+    this.draftRestored = false;
+    if (clearDraft) void clearSkinDraft();
+    this.imageReplaced = true;
     this.stagedUrl = "";
     this.stagedVisual = "";
     this.stagedRaw = "";
@@ -1147,7 +1248,7 @@ export class SkinsPage extends BaseModal {
       this.bakeParams(),
     );
     this.busyPhase = "";
-    if (!r.ok) this.msg = this.errText(r.error);
+    if (!r.ok) this.failWith(r.error);
     else {
       this.msg = L(
         `Скин «${this.skinName.trim()}» создан. Играй под этим ником — увидишь его.`,
@@ -1162,6 +1263,8 @@ export class SkinsPage extends BaseModal {
 
   // публичный — чтобы открыть редактор конкретного скина из «Магазина» (Мои скины)
   public async startEdit(s: NamedSkin): Promise<void> {
+    this.editorEpoch++;
+    this.draftRestored = false;
     this.editingId = s.id;
     this.skinName = s.name ?? "";
     this.dimPct = Math.round(s.dim * 100);
@@ -1309,7 +1412,7 @@ export class SkinsPage extends BaseModal {
       this.bakeParams(),
     );
     this.busyPhase = "";
-    if (!r.ok) this.msg = this.errText(r.error);
+    if (!r.ok) this.failWith(r.error);
     else {
       this.msg = L("Сохранено.", "Saved.");
       this.resetEditor();
@@ -1317,6 +1420,26 @@ export class SkinsPage extends BaseModal {
     }
     this.busy = "";
     this.requestUpdate();
+  }
+
+  /** terron 08.10: отказ сервера. Нехватка алмазов — не тупик, а окно с
+   *  пакетом под неё (TopupOffer.ts); цену знаем у создания и правки скина
+   *  (те же числа, что на кнопке). */
+  private failWith(e?: string): void {
+    if (e === "insufficient funds") {
+      this.msg = "";
+      void offerTopup(
+        this.busy === "edit"
+          ? this.editPrice()
+          : this.busy === "create"
+            ? this.hd
+              ? 400
+              : 200
+            : undefined,
+      );
+      return;
+    }
+    this.msg = this.errText(e);
   }
 
   private errText(e?: string): string {
@@ -1386,7 +1509,7 @@ export class SkinsPage extends BaseModal {
     this.requestUpdate();
     const r = await setSkinCapitalName(this.capitalId, name);
     if (!r.ok) {
-      this.msg = this.errText(r.error);
+      this.failWith(r.error);
     } else {
       this.msg =
         name === ""
@@ -1415,7 +1538,7 @@ export class SkinsPage extends BaseModal {
     this.requestUpdate();
     const r = await setSkinFalloutSkin(this.falloutId, this.falloutPick);
     if (!r.ok) {
-      this.msg = this.errText(r.error);
+      this.failWith(r.error);
     } else {
       this.msg =
         this.falloutPick === 0
@@ -1659,7 +1782,9 @@ export class SkinsPage extends BaseModal {
   }
 
   protected onOpen(): void {
-    void this.load();
+    this.loadPromise = this.load();
+    // пустой редактор → поднимаем брошенный черновик (если есть)
+    if (!this.stagedRaw) void this.restoreDraft(false);
   }
 
   private async load(): Promise<void> {
@@ -1685,6 +1810,253 @@ export class SkinsPage extends BaseModal {
     this.dispatchEvent(
       new CustomEvent("close", { bubbles: true, composed: true }),
     );
+  }
+
+  // ── черновик (SkinDraftStore) ──
+  // Lit зовёт updated() после любой смены состояния — отсюда и автосохранение
+  // (дебаунс; подпись отсекает перерисовки, где черновик не менялся).
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    super.updated(changed);
+    this.scheduleDraftSave();
+  }
+
+  private draftNow(): SkinDraft | null {
+    if (!this.stagedRaw) return null;
+    return {
+      v: 1,
+      raw: this.stagedRaw,
+      skinName: this.skinName,
+      hd: this.hd,
+      tilingS: this.tilingS,
+      dimPct: this.dimPct,
+      fB: this.fB,
+      fC: this.fC,
+      fS: this.fS,
+      rot: this.rot,
+      flip: this.flip,
+      editingId: this.editingId,
+      imageReplaced: this.imageReplaced,
+      editFromCatalog: this.editFromCatalog,
+      editWasHd: this.editWasHd,
+      origW: this.origW,
+      origH: this.origH,
+      savedAt: Date.now(),
+    };
+  }
+
+  private draftSignature(d: SkinDraft): string {
+    // сам мастер сравнивать дорого (мегабайты) — хватит длины и хвоста строки
+    return [
+      d.raw.length,
+      d.raw.slice(-32),
+      d.skinName,
+      d.hd,
+      d.tilingS,
+      d.dimPct,
+      d.fB,
+      d.fC,
+      d.fS,
+      d.rot,
+      d.flip,
+      d.editingId,
+      d.imageReplaced,
+    ].join("|");
+  }
+
+  private scheduleDraftSave(): void {
+    if (this.restoringDraft) return;
+    const d = this.draftNow();
+    if (!d) return;
+    const sig = this.draftSignature(d);
+    if (sig === this.draftSig) return;
+    clearTimeout(this.draftTimer);
+    this.draftTimer = window.setTimeout(() => {
+      this.draftSig = sig;
+      void saveSkinDraft(d);
+    }, 500);
+  }
+
+  /** Записать черновик немедленно (перед уходом в демо-матч). */
+  private async flushDraft(): Promise<void> {
+    clearTimeout(this.draftTimer);
+    const d = this.draftNow();
+    if (!d) return;
+    this.draftSig = this.draftSignature(d);
+    await saveSkinDraft(d);
+  }
+
+  /** Поднять брошенный черновик в пустой редактор. onlyNew — только новый скин. */
+  private restoreDraft(onlyNew: boolean): Promise<void> {
+    if (this.restoreInFlight) return this.restoreInFlight;
+    const epoch = this.editorEpoch;
+    this.restoreInFlight = (async () => {
+      const d = await loadSkinDraft();
+      if (!d || this.stagedRaw || epoch !== this.editorEpoch) return;
+      if (onlyNew && d.editingId) return;
+      // правка своего скина: скин должен ещё быть в «Моих скинах»
+      let editingId = d.editingId;
+      if (editingId) {
+        await this.loadPromise;
+        if (epoch !== this.editorEpoch) return;
+        if (!this.mine.some((m) => m.id === editingId)) editingId = "";
+      }
+      this.restoringDraft = true;
+      try {
+        this.skinName = d.skinName;
+        this.hd = d.hd;
+        this.tilingS = d.tilingS;
+        this.dimPct = d.dimPct;
+        this.fB = d.fB;
+        this.fC = d.fC;
+        this.fS = d.fS;
+        this.rot = d.rot;
+        this.flip = d.flip;
+        this.editingId = editingId;
+        // правка исчезнувшего скина → это уже новый скин из своей картинки
+        this.imageReplaced = editingId ? d.imageReplaced : true;
+        this.editFromCatalog = editingId ? d.editFromCatalog === true : false;
+        this.editWasHd = editingId ? d.editWasHd === true : false;
+        this.origW = d.origW;
+        this.origH = d.origH;
+        this.stagedRaw = d.raw; // мастер как есть — без повторного кодирования
+        this.draftSig = this.draftSignature({
+          ...d,
+          editingId,
+          imageReplaced: this.imageReplaced,
+        });
+        this.draftRestored = true;
+        await this.bake();
+      } finally {
+        this.restoringDraft = false;
+      }
+      this.requestUpdate();
+    })().finally(() => {
+      this.restoreInFlight = null;
+    });
+    return this.restoreInFlight;
+  }
+
+  private renderDraftBanner(): TemplateResult {
+    const editing = this.editingId !== "";
+    const price = editing ? this.editPrice() : this.hd ? 400 : 200;
+    const name = this.skinName.trim();
+    return html`<div
+      style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;padding:10px 12px;border:1px solid var(--t-line,rgba(0,0,0,.18));background:var(--t-sheet)"
+    >
+      <div style="flex:1 1 220px;min-width:0">
+        <div style="font-weight:700">
+          ${editing
+            ? L("Незаконченная правка скина", "Unfinished skin edit")
+            : L("Незаконченный скин", "Unfinished skin")}${name
+            ? ` «${name}»`
+            : ""}
+        </div>
+        <div class="t-muted" style="font-size:12px">
+          ${L(
+            "Сохранён со всеми настройками — купи в один клик или сбрось.",
+            "Saved with all its settings — buy in one click or reset.",
+          )}
+        </div>
+      </div>
+      <button
+        class="t-btn"
+        ?disabled=${this.busy !== ""}
+        @click=${() => this.buyDraft()}
+      >
+        ${editing ? L("Сохранить", "Save") : L("Купить", "Buy")} · ${price}
+        ${coin("pts")}
+      </button>
+      <button
+        class="t-btn"
+        style="background:transparent;color:var(--t-ink)"
+        ?disabled=${this.busy !== ""}
+        @click=${() => {
+          this.resetEditor();
+          this.msg = L("Черновик сброшен.", "Draft reset.");
+        }}
+      >
+        ${L("Сбросить", "Reset")}
+      </button>
+    </div>`;
+  }
+
+  private buyDraft(): void {
+    if (!this.skinName.trim()) {
+      this.msg = L(
+        "Задай имя скина (это ник, под которым он надевается) — и жми ещё раз.",
+        "Give the skin a name (the nick it's worn under) — then press again.",
+      );
+      (
+        this.querySelector("input[maxlength='27']") as HTMLInputElement | null
+      )?.focus();
+      return;
+    }
+    void (this.editingId ? this.saveEdit() : this.create());
+  }
+
+  // ── демо: примерить в одиночном матче без сети (SkinDemo.ts) ──
+  private async tryInGame(): Promise<void> {
+    if (!this.stagedVisual) return;
+    await this.flushDraft(); // вернёмся из демо — всё на месте
+    const cur = this.editingId
+      ? this.mine.find((m) => m.id === this.editingId)
+      : undefined;
+    const skin: CustomSkinRef = {
+      // локальная запечка = те же тир/фильтры/поворот, что сделает сервер
+      url: this.stagedVisual,
+      mode: this.skinMode(),
+      dim: this.dimPct / 100,
+      tileTiles: this.tileTiles(),
+      aspect:
+        this.bakedW > 0 && this.bakedH > 0 ? this.bakedW / this.bakedH : 1,
+      ...this.extrasRef(cur),
+    };
+    this.startDemo(this.skinName.trim() || this.currentNick(), skin);
+  }
+
+  private async tryOwnedInGame(s: NamedSkin): Promise<void> {
+    let aspect = s.aspect ?? 1;
+    try {
+      const im = await this.loadImg(s.data_url);
+      if (im.naturalWidth && im.naturalHeight)
+        aspect = im.naturalWidth / im.naturalHeight;
+    } catch {
+      /* останется aspect из записи */
+    }
+    this.closeCardPreview();
+    this.startDemo(s.name ?? this.currentNick(), {
+      // как namedSkinRef: data:/путь-пресет, каждый клиент резолвит сам
+      url: s.data_url,
+      mode: s.mode,
+      dim: s.dim,
+      tileTiles: s.tile_tiles,
+      aspect,
+      ...this.extrasRef(s),
+    });
+  }
+
+  // допы «государства» уже купленного скина — чтобы и их было видно в демо
+  private extrasRef(
+    s: NamedSkin | undefined,
+  ): Pick<CustomSkinRef, "capitalName" | "falloutSkin"> {
+    if (!s) return {};
+    const cap = (s.capital_name ?? "").trim();
+    const fs = Number(s.fallout_skin);
+    return {
+      ...(cap !== "" ? { capitalName: cap } : {}),
+      ...(Number.isFinite(fs) && fs >= 1 && fs <= 10
+        ? { falloutSkin: fs }
+        : {}),
+    };
+  }
+
+  private startDemo(nick: string, skin: CustomSkinRef): void {
+    const ui = document.querySelector("username-input") as
+      | (HTMLElement & { getClanTag?: () => string | null })
+      | null;
+    const clanTag = ui?.getClanTag?.() ?? null;
+    this.close();
+    launchSkinDemo({ nick, clanTag, skin });
   }
 
   // ── живой предпросмотр (единый рендер SkinPreview.ts: карта + наша территория

@@ -7,7 +7,10 @@
 // — БЕЗ troops → сим получал 0 → флаг Раскола всегда минимальный, сколько бы
 // слайдер ни показывал. Теперь troops считает этот модуль, и оба пути обязаны
 // звать его.
-import { TERRON_WALK_RATIO_MAX } from "../core/configuration/TerronTuning";
+import {
+  swarmDronesForRatio,
+  TERRON_WALK_RATIO_MAX,
+} from "../core/configuration/TerronTuning";
 import { UnitType } from "../core/game/Game";
 import { GameView } from "../core/game/GameView";
 import { UIState } from "./UIState";
@@ -38,6 +41,11 @@ export function castTroopsFor(
     return Math.floor(
       myTroops * Math.min(uiState.attackRatio, TERRON_WALK_RATIO_MAX),
     );
+  }
+  // terron 07.10: «Налёт роя» — troops = ЧИСЛО ДРОНОВ (10 % → 1, 100 % → 10);
+  // войска при этом не тратятся. new-units/SWARM.md
+  if (unitType === UnitType.SwarmStrike) {
+    return swarmDronesForRatio(uiState.attackRatio);
   }
   return undefined;
 }

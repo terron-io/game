@@ -1,7 +1,7 @@
 import { LitElement, html } from "lit";
 import { customElement } from "lit/decorators.js";
-import { EventBus, GameEvent } from "../../../core/EventBus";
 import { effectiveSpawnPhaseTurns } from "../../../core/configuration/TerronTuning";
+import { EventBus, GameEvent } from "../../../core/EventBus";
 import { GameMode, GameType, PlayerType, Team } from "../../../core/game/Game";
 import { GameView } from "../../../core/game/GameView";
 import { Controller } from "../../Controller";
@@ -51,6 +51,7 @@ export class SpawnTimer extends LitElement implements Controller {
     return effectiveSpawnPhaseTurns(
       this.game.config().numSpawnPhaseTurns(),
       humans,
+      this.game.config().gameConfig(),
     );
   }
 

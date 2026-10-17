@@ -1,3 +1,7 @@
+import {
+  GOLDEN_NO_NUKES_UNITS,
+  goldenNoNukesAt,
+} from "../client/GoldenNoNukes";
 import { SAM_CONSTRUCTION_TICKS } from "../core/configuration/Config";
 import {
   eveningRewardPts,
@@ -49,7 +53,15 @@ export function fairBotVersionFromEnv(
 /** terron 28.09: сколько честных ботов в событийном матче (золотой/алмазный). */
 export const TERRON_EVENT_FAIR_BOTS_MIN = 1;
 export const TERRON_EVENT_FAIR_BOTS_MAX = 3;
-function eventFairBotCount(rand: () => number = Math.random): number {
+// terron 06.10 (решение владельца): в золотом ровно ОДИН честный бот — жалоба
+// №1 игрового чата «уберите ботов», а убрать может только первый зашедший.
+// Алмазный — прежние 1–3.
+export const TERRON_GOLDEN_FAIR_BOTS = 1;
+export function eventFairBotCount(
+  type: "golden" | "diamond",
+  rand: () => number = Math.random,
+): number {
+  if (type === "golden") return TERRON_GOLDEN_FAIR_BOTS;
   const span = TERRON_EVENT_FAIR_BOTS_MAX - TERRON_EVENT_FAIR_BOTS_MIN + 1;
   return TERRON_EVENT_FAIR_BOTS_MIN + Math.floor(rand() * span);
 }
@@ -399,7 +411,13 @@ export class MapPlaylist {
         type === "diamond"
           ? TERRON_DIAMOND_PVP_TRUCE_SECONDS * 10
           : this.getSpawnImmunityDuration(playerTeams),
-      disabledUnits: [],
+      // terron 06.10: золотой на слоте :30 — без ядерок (client/GoldenNoNukes).
+      disabledUnits:
+        type === "golden" &&
+        opts.eventAt !== undefined &&
+        goldenNoNukesAt(opts.eventAt)
+          ? [...GOLDEN_NO_NUKES_UNITS]
+          : [],
       // terron: показываем клан-теги и в публичных FFA (апстрим их глушил).
       disableClanTags: undefined,
       // terron: флаг СОБЫТИЙНОГО матча (награда победителю). Ставится ТОЛЬКО
@@ -426,7 +444,7 @@ export class MapPlaylist {
         type === "fair"
           ? pickFairBots(FAIR_BOTS_PER_MATCH)
           : MapPlaylist.isEvent(type) && mode === GameMode.FFA
-            ? pickFairBots(eventFairBotCount())
+            ? pickFairBots(eventFairBotCount(type as "golden" | "diamond"))
             : undefined,
       fairBotVersion:
         type === "fair" || (MapPlaylist.isEvent(type) && mode === GameMode.FFA)

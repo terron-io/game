@@ -48,8 +48,8 @@ export const ALWAYS_VISIBLE_UNITS: ReadonlySet<string> = new Set<string>([
 
 /**
  * Отсеять юнитов закрытых стран.
- * @param hidden smallID игроков, чьи юниты нам не показывают (себя и союзников
- *   там нет — набор собирает GameView.statsHiddenFor).
+ * @param hidden smallID игроков, чьи юниты нам не показывают (себя, своей
+ *   команды и союзников там нет — набор собирает GameView.statsHiddenFor).
  * @returns исходную карту, если прятать некого (ноль аллокаций в обычной игре,
  *   где ульту никто не построил), иначе новую отфильтрованную.
  */

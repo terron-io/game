@@ -149,4 +149,8 @@ export {
   UT_WARSHIP, // terron: ультимейты — «Реки вспять» (штаб)
   UT_WATER_NUKE,
   UT_WALKING_CITY, // terron: ультимейты — шагающий город
+  UT_ESPIONAGE, // terron 07.10: промышленный шпионаж
+  UT_LEND_LEASE, // terron 07.10: ленд-лиз
+  UT_DRONE_SWARM, // terron 07.10: рой
+  UT_JET_DRONES, // terron 07.10: реактивные дроны
 } from "./UnitType";

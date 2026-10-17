@@ -209,7 +209,7 @@ export class CopyrightsPage extends BaseModal {
       <ul style="margin:0;padding-left:18px;line-height:1.8">
         <li>
           <b>${L("Исходный код TERRON:", "TERRON source code:")}</b>
-          ${this.a(OUR_REPO, "github.com/terron-io/terron")}
+          ${this.a(OUR_REPO, "github.com/terron-io/game")}
           <span class="t-muted"
             >— ${L(
               "полный исходник этой версии (AGPLv3 §13)",

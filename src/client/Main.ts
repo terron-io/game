@@ -1,4 +1,5 @@
 import version from "resources/version.txt?raw";
+import { pullAccountSettings, startSettingsSync } from "./SettingsSync";
 import { ClientEnv } from "src/client/ClientEnv";
 import { UserMeResponse } from "../core/ApiSchemas";
 import { EventBus } from "../core/EventBus";
@@ -7,6 +8,7 @@ import {
   GameInfo,
   GameRecord,
   GameStartInfo,
+  PlayerCosmeticRefs,
   PublicGameInfo,
   Turn,
 } from "../core/Schemas";
@@ -30,6 +32,7 @@ import "./ShopPage";
 import "./SkinsPage";
 import "./StatsPage";
 import { installShowMessageBridge, toast } from "./Toast";
+import { refreshWallet } from "./WalletStore";
 import "./WikiPage";
 import "./hud/layers/ScreenshotButton";
 import "./registerServiceWorker";
@@ -47,6 +50,7 @@ import { getAnonPersistentIDs, userAuth } from "./Auth";
 // import "./ChatPanel";
 import {
   captureTrafficSource,
+  clientPlatform,
   fireVisit,
   startOnlineHeartbeat,
   trackMatchOutcome,
@@ -82,7 +86,14 @@ import { loadLocalGame, pruneLocalGames } from "./LocalGameStore";
 import { applyNamedSkinWithTimeout, namedSkinRef } from "./NamedSkin";
 import { captureLobbyReferral, captureReferralFromUrl } from "./Referral";
 import { siteChat } from "./SiteChatPanel";
+import {
+  consumeSkinDemoReturn,
+  endSkinDemo,
+  isSkinDemoActive,
+  SKIN_DEMO_PATH,
+} from "./SkinDemoState";
 import { launchTestGround, TEST_GROUND_PATH } from "./TestGround";
+import { launchUiLab, remountUiLabPanel, UI_LAB_PATH } from "./UiLab";
 import { launchTutorial } from "./Tutorial";
 import {
   launchVisualLab,
@@ -93,6 +104,7 @@ import { YandexGamesSDK } from "./YandexGamesSDK";
 // terron: движковый сайт-лидерборд заменён нашими рейтинг-таблицами (RATING.md).
 // import "./LeaderboardModal";
 import { installGlobalHealthHandlers, reportHealth } from "./Health";
+import { installNetBusy } from "./NetBusy";
 import "./Matchmaking";
 import { MatchmakingModal } from "./Matchmaking";
 import { modalRouter } from "./ModalRouter";
@@ -291,7 +303,9 @@ export interface JoinLobbyEvent {
     | "host"
     | "matchmaking"
     | "singleplayer"
-    | "tutorial";
+    | "tutorial"
+    // terron 06.10: демо скина — локальный матч, ничего не засчитывается (SkinDemo.ts)
+    | "skin-demo";
   publicLobbyInfo?: GameInfo | PublicGameInfo;
   // terron 20.07: F5-резюм локального матча — сыгранные ходы из LocalGameStore.
   resumeTurns?: Turn[];
@@ -413,6 +427,14 @@ class Client {
     // Пульс «я здесь, я с такого-то канала» — единственный источник данных для
     // разреза онлайна по источникам (сервер источника не знает). Analytics.ts.
     startOnlineHeartbeat();
+    // terron 07.10: Android-апка — страна Google Play, правила отзыва/обновления
+    // с сервера, сводка о смерти отрисовки. Вне апки — no-op, модуль ленивый.
+    void import("./AndroidApp").then((m) => m.initAndroidApp());
+    // terron 14.10: iOS-апка — пуши через Apple (APNs). Плагин есть только в
+    // сборке с @capacitor/push-notifications; без него модуль молча выходит.
+    if (clientPlatform() === "native-ios") {
+      void import("./NativePush").then((m) => m.initNativePush("apns:"));
+    }
 
     // Register modals with the URL router. Lobby modals (join/host) and
     // matchmaking are intentionally omitted — they own their own URL state
@@ -793,19 +815,29 @@ class Client {
       }
     };
 
-    if ((await userAuth()) === false) {
-      // Not logged in
-      onUserMe(false);
-      // terron: аноним не может быть премом — гасим кэш прошлого хозяина
-      // устройства (иначе ему достаётся прем-ряд сетки ульт).
-      clearPrimeStatus();
-    } else {
-      // JWT appears to be valid
-      // TODO: Add caching
-      getUserMe().then(onUserMe);
-      void refreshPrimeStatus(); // terron: кэшируем статус TERRON Prime для сетки ульт
-      void this.claimPendingRewardsOnce(); // terron: награды, добытые ещё анонимом
-    }
+    // terron 08.10: проверка сессии — В ФОНЕ. Раньше здесь стоял `await`, и всё
+    // ниже (разбор адреса, кнопка настроек, окна лобби) ждало ответа
+    // /auth/refresh: подвисло соединение — страница по ссылке не открывалась
+    // секундами (адрес уже `/@slug`, на экране главная).
+    startSettingsSync();
+    void userAuth().then((auth) => {
+      if (auth === false) {
+        // Not logged in
+        onUserMe(false);
+        // terron: аноним не может быть премом — гасим кэш прошлого хозяина
+        // устройства (иначе ему достаётся прем-ряд сетки ульт).
+        clearPrimeStatus();
+      } else {
+        // JWT appears to be valid
+        // TODO: Add caching
+        getUserMe().then(onUserMe);
+        // terron 16.10: настройки игры с аккаунта (своя запись у телефона и ПК)
+        void pullAccountSettings();
+        void refreshPrimeStatus(); // terron: кэшируем статус TERRON Prime для сетки ульт
+        void this.claimPendingRewardsOnce(); // terron: награды, добытые ещё анонимом
+        void this.deletionNoticeOnce(); // terron 12.10: аккаунт стоит на удалении
+      }
+    });
 
     const settingsModal = document.querySelector(
       "user-setting",
@@ -931,6 +963,21 @@ class Client {
    * предъявляем его. Раз за загрузку и только у залогиненного — сервер вернёт
    * нули, если забирать нечего.
    */
+  /**
+   * terron 12.10: аккаунт стоит в очереди на удаление — напоминаем при входе.
+   * У аккаунтов с площадок почты нет, письмо-напоминание им не придёт; это
+   * единственный канал, кроме самой страницы /account/delete. Раз за сессию.
+   */
+  /**
+   * terron 12.10: плашка удаления аккаунта (DeletionBanner): пока идёт
+   * удаление — висит с кнопкой отмены; вход после 48 ч отменил удаление —
+   * висит сообщение об этом, пока не закроют. Модуль ленивый: нужен единицам.
+   */
+  private async deletionNoticeOnce(): Promise<void> {
+    const { initDeletionBanner } = await import("./DeletionBanner");
+    initDeletionBanner();
+  }
+
   private async claimPendingRewardsOnce(): Promise<void> {
     try {
       if (sessionStorage.getItem("terron-rewards-claimed") === "1") return;
@@ -954,12 +1001,34 @@ class Client {
         "success",
       );
     }
+    // terron 08.10: матчи, сыгранные гостем в этом браузере, переехали в
+    // аккаунт — говорим вслух, иначе «войди, и прогресс сохранится» выглядит
+    // пустым обещанием (ачивки за них открылись тут же, награды уже в кошельке).
+    if (got.adopted > 0) {
+      const ach =
+        got.unlocked.length > 0
+          ? L(
+              `, открыто ачивок: ${got.unlocked.length}`,
+              `, achievements unlocked: ${got.unlocked.length}`,
+            )
+          : "";
+      toast(
+        L(
+          `Матчи этого браузера перенесены в аккаунт: ${got.adopted}${ach}`,
+          `Matches from this browser moved to your account: ${got.adopted}${ach}`,
+        ),
+        "success",
+      );
+      if (got.unlocked.length > 0) void refreshWallet();
+    }
   }
 
   private async handleUrl() {
     // terron: полигон визуалов — панель переживает перезагрузку (адрес к тому
     // моменту уже `/game/<id>`, см. VisualLab.remountVisualLabPanel).
     remountVisualLabPanel();
+    // terron 15.10: лаборатория управления /ui — так же (UiLab.ts)
+    if (isDevSite()) remountUiLabPanel();
     // Wait for modal custom elements to be defined
     await Promise.all([
       customElements.whenDefined("join-lobby-modal"),
@@ -1102,6 +1171,27 @@ class Client {
       }
       void launchVisualLab(document.body);
       return;
+    }
+
+    // terron 15.10: /ui — лаборатория схем управления в «настоящем» матче
+    // (обычные ресурсы и скорость, сотни племён, симулятор чата). UiLab.ts.
+    if (isDevSite() && UI_LAB_PATH.test(window.location.pathname)) {
+      if (this.lobbyHandle !== null || this.gameStarting || this.joinInFlight) {
+        return;
+      }
+      void launchUiLab(document.body);
+      return;
+    }
+
+    // terron 06.10: вернулись из демо скина (выход из матча = перезагрузка на
+    // «/», F5 посреди демо = /skin-demo) → открываем редактор, там уже ждёт
+    // восстановленный черновик. Метку забираем при ЛЮБОМ адресе, чтобы она не
+    // сработала позже невпопад.
+    if (consumeSkinDemoReturn()) {
+      const p = window.location.pathname;
+      if (p === "/" || p === SKIN_DEMO_PATH) {
+        history.replaceState(null, "", "/skins");
+      }
     }
 
     // terron: /tutorial — сразу запускаем обучающую песочницу (без лобби/модалок)
@@ -1263,8 +1353,12 @@ class Client {
   private async handleJoinLobby(event: CustomEvent<JoinLobbyEvent>) {
     const lobby = event.detail;
     this.mostRecentJoinEvent = event.timeStamp;
+    // terron 06.10: демо скина — примерка, а не игра: ни аналитики «нажал
+    // играть», ни проверки поля ника (ник демо задаёт редактор скина), ни
+    // сетевого резолва скина/косметики (см. SkinDemo.ts).
+    const isSkinDemo = lobby.source === "skin-demo";
     // terron аналитика: «нажал играть» (воронка трафика + Metrica-цель).
-    trackPlayClick();
+    if (!isSkinDemo) trackPlayClick();
     // terron: всегда берём ЖИВОЙ инпут позывного из DOM. Кэш с init может
     // указывать на пересозданный Lit'ом элемент со старым значением (тогда в
     // игру уходил устаревший ник / имя аккаунта вместо набранного позывного).
@@ -1272,7 +1366,7 @@ class Client {
       "username-input",
     ) as UsernameInput | null;
     if (liveUsernameInput) this.usernameInput = liveUsernameInput;
-    if (this.usernameInput && !this.usernameInput.canPlay()) {
+    if (!isSkinDemo && this.usernameInput && !this.usernameInput.canPlay()) {
       // terron: раньше тут был немой return — хост открывал лобби, но в игру
       // не подключался (невалидный ник) и потом «Старт» молчал без объяснения.
       // Теперь подсказываем причину и фокусируем ввод позывного.
@@ -1344,6 +1438,9 @@ class Client {
       // нет: адрес копируемый (после матча отдаст серверный реплей), а фальшивый
       // джойн закрыт наличием записи. Замена /singleplayer, который ломал шеринг.
       history.replaceState(null, "", `/game/${lobby.gameID}`);
+    } else if (isSkinDemo) {
+      // terron 06.10: демо скина — свой адрес; F5 по нему вернёт в редактор
+      history.replaceState(null, "", SKIN_DEMO_PATH);
     } else if (lobby.publicLobbyInfo?.gameConfig?.golden === true) {
       // terron: СОБЫТИЙНЫЙ МАТЧ — адрес ожидания = ПОСТОЯННАЯ ссылка /gold или
       // /diamond (её же копирует кнопка «Позвать»). Зашёл с витрины — можешь
@@ -1368,9 +1465,15 @@ class Client {
     // terron (чашка-виральность): резолвим НИК → зарегистрированный скин ДО старта
     // игры и кладём в активный скин (его подхватит рендер). Любой ник с зарегистрированным
     // скином → территория надевается им. Нет — оставляем ручной dev-скин как есть.
-    const nick = this.usernameInput?.getUsername() ?? genAnonUsername();
-    const namedSkin = await applyNamedSkinWithTimeout(nick);
-    const cosmeticRefs = await getPlayerCosmeticsRefs();
+    const nick = isSkinDemo
+      ? (lobby.gameStartInfo?.players[0]?.username ?? genAnonUsername())
+      : (this.usernameInput?.getUsername() ?? genAnonUsername());
+    // демо: скин уже в косметике игрока, сеть не трогаем (и не перетираем
+    // активный dev-skin резолвом ника)
+    const namedSkin = isSkinDemo ? null : await applyNamedSkinWithTimeout(nick);
+    const cosmeticRefs: PlayerCosmeticRefs = isSkinDemo
+      ? {}
+      : await getPlayerCosmeticsRefs();
     if (namedSkin) {
       // terron виральность: кладём свой named-скин в косметику → сервер раздаёт ВСЕМ →
       // другие видят мою текстуру.
@@ -1496,7 +1599,7 @@ class Client {
       }
       this.joinModal?.closeWithoutLeaving();
       this.gameModeSelector.stop();
-      incrementGamesPlayed();
+      if (!isSkinDemo) incrementGamesPlayed();
 
       crazyGamesSDK.loadingStop();
       crazyGamesSDK.gameplayStart();
@@ -1517,15 +1620,17 @@ class Client {
         lobby.source === "tutorial"
           ? // terron: обучение — адрес всегда /tutorial, без id лобби
             "/tutorial"
-          : lobby.source === "singleplayer"
-            ? // terron 20.07: одиночка — снова /game/<id> (восстановлено; см.
-              // handleJoinLobby выше). Локальный матч резюмится из
-              // LocalGameStore, шеринг реплея работает.
-              `/game/${lobby.gameID}`
-            : lobbyIdHidden
-              ? "/streamer-mode"
-              : // terron: чистый адрес — воркер и live/replay резолвятся внутри
-                `/game/${lobby.gameID}`,
+          : isSkinDemo
+            ? SKIN_DEMO_PATH
+            : lobby.source === "singleplayer"
+              ? // terron 20.07: одиночка — снова /game/<id> (восстановлено; см.
+                // handleJoinLobby выше). Локальный матч резюмится из
+                // LocalGameStore, шеринг реплея работает.
+                `/game/${lobby.gameID}`
+              : lobbyIdHidden
+                ? "/streamer-mode"
+                : // terron: чистый адрес — воркер и live/replay резолвятся внутри
+                  `/game/${lobby.gameID}`,
       );
 
       // Store current URL for popstate confirmation
@@ -1598,6 +1703,8 @@ class Client {
     // terron аналитика: ушёл в меню посреди матча (no-op, если матч уже
     // закончился — died/won/lost зафиксированы раньше; single-fire guard).
     trackMatchOutcome("quit");
+    // terron 06.10: демо скина закончилось вместе с матчем (плашку — долой)
+    if (isSkinDemoActive()) endSkinDemo();
     this.lobbyHandle.stop(true);
     this.lobbyHandle = null;
     this.currentUrl = null;
@@ -1754,6 +1861,8 @@ const bootstrap = () => {
   // записать историю.
   installPlatformHistoryGuard();
   installGlobalHealthHandlers();
+  // terron 14.10: полоса загрузки на любое ожидание ответа сервера (NetBusy.ts).
+  installNetBusy();
   // Картинки по манифесту после сбоя сети повторяются сами (см. ImgRetry.ts).
   void import("./ImgRetry").then(({ installImgRetry }) => installImgRetry());
   // Диагностика «интерфейс сырыми ключами» с устройства игрока (LangStateProbe.ts).
@@ -1772,6 +1881,10 @@ const bootstrap = () => {
   if (isDevSite()) {
     void import("./DevLoginBadge").then(({ mountDevLoginBadge }) =>
       mountDevLoginBadge(),
+    );
+    // terron 15.10: тест-задания для тестеров (сервер засчитывает по матчу).
+    void import("./TestCasesPanel").then(({ mountTestCasesPanel }) =>
+      mountTestCasesPanel(),
     );
   }
 

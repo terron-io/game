@@ -29,6 +29,7 @@
  * viewport before screen draws.
  */
 
+import { mapLayout } from "../utils/MapLayout";
 import { DynamicInstanceBuffer } from "../DynamicBuffer";
 import type { RenderSettings } from "../RenderSettings";
 import coverageFragSrc from "../shaders/defense-coverage/defense-coverage.frag.glsl?raw";
@@ -173,8 +174,8 @@ export class DefenseCoveragePass {
       gl.TEXTURE_2D,
       0,
       gl.R8,
-      this.mapW,
-      this.mapH,
+      mapLayout().texW,
+      mapLayout().texH,
       0,
       gl.RED,
       gl.UNSIGNED_BYTE,
@@ -188,6 +189,23 @@ export class DefenseCoveragePass {
     posts: { x: number; y: number; ownerID: number; range: number }[],
   ): void {
     if (posts.length > 0) this.ensureFullSize();
+    // terron 15.10 ПЕРФ: зовётся на ЛЮБОЕ изменение построек (стройка, апгрейд,
+    // захват — в поздней игре почти каждый ход), а набор бункеров меняется
+    // редко. Тот же набор — ни заливки, ни штампа покрытия по всей карте.
+    if (posts.length === this.count) {
+      const cur = this.instanceBuf.float32;
+      let same = true;
+      for (let i = 0; i < posts.length && same; i++) {
+        const p = posts[i];
+        const off = i * FLOATS_PER_INSTANCE;
+        same =
+          cur[off] === p.x &&
+          cur[off + 1] === p.y &&
+          cur[off + 2] === p.ownerID &&
+          cur[off + 3] === p.range;
+      }
+      if (same) return;
+    }
     this.count = posts.length;
     this.instanceBuf.ensureCapacity(posts.length);
     const f = this.instanceBuf.float32;
@@ -263,7 +281,7 @@ export class DefenseCoveragePass {
       this.coverageTex,
       0,
     );
-    gl.viewport(0, 0, this.mapW, this.mapH);
+    gl.viewport(0, 0, mapLayout().texW, mapLayout().texH); // terron 14.10: раскладка карты
     gl.disable(gl.BLEND);
     gl.clearColor(0, 0, 0, 0);
 
@@ -275,7 +293,13 @@ export class DefenseCoveragePass {
     gl.bindTexture(gl.TEXTURE_2D, this.tileTex);
     gl.bindVertexArray(this.vao);
 
-    if (this.fullDirty || this.dirtyList.length > this.fullFallback) {
+    // terron 14.10: в сложенной раскладке блок тайлов ≠ прямоугольник текселей —
+    // ножницами не обрезать, только полный штамп.
+    if (
+      this.fullDirty ||
+      this.dirtyList.length > this.fullFallback ||
+      mapLayout().folded
+    ) {
       // Whole-map stamp.
       gl.disable(gl.SCISSOR_TEST);
       gl.clear(gl.COLOR_BUFFER_BIT);

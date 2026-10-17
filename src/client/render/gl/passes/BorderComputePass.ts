@@ -11,6 +11,7 @@
  * computed once here via an N-tile Chebyshev radius expansion.
  */
 
+import { mapLayout } from "../utils/MapLayout";
 import type { RenderSettings } from "../RenderSettings";
 import borderComputeFragSrc from "../shaders/border-compute/border-compute.frag.glsl?raw";
 import fullscreenNoUvVertSrc from "../shaders/shared/fullscreen-no-uv.vert.glsl?raw";
@@ -106,8 +107,8 @@ export class BorderComputePass {
     // terron ПЕРФ (память, 12.07): RGBA8 → RG8, R = border type, G = relation
     // (−2 байта/px; на гиганте −16МБ GPU). RG8 color-renderable в WebGL2.
     this.borderTex = createTexture2D(gl, {
-      width: mapW,
-      height: mapH,
+      width: mapLayout().texW,
+      height: mapLayout().texH,
       internalFormat: gl.RG8,
       format: gl.RG,
       type: gl.UNSIGNED_BYTE,
@@ -230,7 +231,7 @@ export class BorderComputePass {
         this.borderTex,
         0,
       );
-      gl.viewport(0, 0, this.mapW, this.mapH);
+      gl.viewport(0, 0, mapLayout().texW, mapLayout().texH); // terron 14.10: раскладка карты
       gl.disable(gl.BLEND);
 
       gl.useProgram(this.program);

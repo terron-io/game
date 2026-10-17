@@ -334,6 +334,16 @@ export async function copyToClipboard(
   }
 }
 
+/**
+ * terron 07.10: золото со ЗНАКОМ — рассрочка Ленд-лиза уводит баланс в минус,
+ * а renderNumber режет отрицательное в ноль (и пусть режет: войска и прочие
+ * счётчики минусом бывают только от бага). Только для показа золота.
+ */
+export function renderSignedNumber(num: number | bigint): string {
+  const n = Number(num);
+  return n < 0 ? "−" + renderNumber(-n) : renderNumber(n);
+}
+
 export function renderNumber(
   num: number | bigint,
   fixedPoints?: number,

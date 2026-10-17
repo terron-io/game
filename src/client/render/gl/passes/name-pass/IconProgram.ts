@@ -22,6 +22,11 @@ const emojiAtlasUrl = assetUrl("atlases/emoji-atlas.png");
 const FLAG_CELL_W = 128;
 const FLAG_CELL_H = 85;
 
+/** Исходники — одни на сборку и на прогрев (ProgramRegistry). */
+export function iconProgramSources(): [string, string] {
+  return [iconVertSrc, iconFragSrc];
+}
+
 export class IconProgram {
   private gl: WebGL2RenderingContext;
   private program: WebGLProgram;
@@ -56,7 +61,7 @@ export class IconProgram {
     this.flagAtlas = flagAtlas;
     this.maxPlayers = maxPlayers;
 
-    this.program = createProgram(gl, iconVertSrc, iconFragSrc);
+    this.program = createProgram(gl, ...iconProgramSources());
     gl.useProgram(this.program);
 
     // Texture unit bindings
@@ -157,6 +162,7 @@ export class IconProgram {
     settings: RenderSettings,
     vao: WebGLVertexArrayObject,
     myOwnerID: number,
+    slotCount: number = this.maxPlayers,
   ): void {
     if (!this.emojiReady) return;
 
@@ -183,7 +189,7 @@ export class IconProgram {
     gl.bindTexture(gl.TEXTURE_2D, this.emojiAtlasTex!);
 
     gl.bindVertexArray(vao);
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.maxPlayers * 2);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, slotCount * 2);
   }
 
   dispose(): void {

@@ -54,9 +54,11 @@ import { getPersistentID } from "./Auth";
 import { camDiag, perfDiagEnabled } from "./CamDiag";
 import { coreMismatchNoticed, noteMatchCoreHash } from "./CoreVersionCheck";
 import { reportPresence, stopPresence } from "./FriendsPresence";
+import { publicSiteOrigin } from "./GameHost";
 import { installHideUiMode, resetHideUiMode } from "./HideUiMode";
 import {
   AutoUpgradeEvent,
+  ContextMenuEvent,
   DoBoatAttackEvent,
   DoBreakAllianceEvent,
   DoGroundAttackEvent,
@@ -67,6 +69,7 @@ import {
   MouseUpEvent,
   TickMetricsEvent,
   ToggleRenderDebugGuiEvent,
+  TouchEvent,
 } from "./InputHandler";
 import { startInputModeTracking, stopInputModeTracking } from "./InputMode";
 import { clearGameActive, markGameActive, reportIos } from "./IosReport";
@@ -76,11 +79,11 @@ import { clearMatchAccounts, setMatchAccounts } from "./MatchAccounts";
 import { netConstrained, popNetBusy, pushNetBusy } from "./NetPriority";
 import { perfHud } from "./PerfHud";
 import { fireReferralMatch } from "./Referral";
+import { checkSpawnSpacing } from "./SpawnSpacingHint";
 import { initSyncStatus, syncStatus } from "./SyncStatus";
 import { terrainMapFileLoader } from "./TerrainMapFileLoader";
 import { territoryIntegrity } from "./TerritoryIntegrity";
 import { toast } from "./Toast";
-import { checkSpawnSpacing } from "./SpawnSpacingHint";
 import { GoToPlayerEvent } from "./TransformHandler";
 import {
   MoveWarshipIntentEvent,
@@ -90,6 +93,7 @@ import {
   SendBoatAttackIntentEvent,
   SendBreakAllianceIntentEvent,
   SendHashEvent,
+  SendLateJoinIntentEvent,
   SendSpawnIntentEvent,
   SendUpgradeStructureIntentEvent,
   Transport,
@@ -687,6 +691,8 @@ function mountWebGLFrameLoop(
   resizeObs.observe(glCanvas);
 
   const syncCamera = (): void => {
+    // terron 15.10: NaN/∞ в камере = чёрная карта навсегда (см. TransformHandler).
+    transformHandler.ensureFiniteCamera();
     const scale = transformHandler.scale;
     const dpr = window.devicePixelRatio || 1;
     const centerX =
@@ -1014,7 +1020,10 @@ async function createClientGame(
     // terron (F1): именованный — отписываем в disposeGraphics.
     const onToggleDebugGui = (): void => {
       if (debugGui === null) {
-        debugGui = createDebugGui(view.getSettings());
+        debugGui = createDebugGui(view.getSettings(), undefined, () => {
+          debugGui?.destroy();
+          debugGui = null;
+        });
         debugGui.open();
       } else {
         debugGui.destroy();
@@ -1517,6 +1526,11 @@ export class ClientGameRunner {
     // terron (F1): через this.sub — отписываемся в stop() (bind-подписки на
     // общем шине копились между матчами).
     this.sub(MouseUpEvent, this.inputEvent.bind(this));
+    // terron 14.10: поздний вход и с телефона (тап = TouchEvent), и при
+    // «левый клик открывает меню» (ContextMenuEvent) — радиала у зашедшего
+    // без земли всё равно нет.
+    this.sub(TouchEvent, (e) => this.lateJoinAt(e.x, e.y));
+    this.sub(ContextMenuEvent, (e) => this.lateJoinAt(e.x, e.y));
     this.sub(MouseMoveEvent, this.onMouseMove.bind(this));
     this.sub(AutoUpgradeEvent, this.autoUpgradeEvent.bind(this));
     this.sub(DoBoatAttackEvent, this.doBoatAttackUnderCursor.bind(this));
@@ -2144,7 +2158,7 @@ export class ClientGameRunner {
 
   // terron: можно ли сейчас кликом выбрать точку спавна.
   // В фазе спавна — да. После старта — ещё TERRON_SPAWN_GRACE_SECONDS секунд грейса
-  // для тех, кто не успел заспавниться (проебал своё время — всё равно сыграет).
+  // для тех, кто не успел заспавниться (упустил своё время — всё равно сыграет).
   private canSpawnNow(): boolean {
     if (this.gameView.inSpawnPhase()) {
       return true;
@@ -2155,6 +2169,46 @@ export class ClientGameRunner {
       !me.hasSpawned() &&
       this.gameView.elapsedGameSeconds() <= TERRON_SPAWN_GRACE_SECONDS
     );
+  }
+
+  /** terron 14.10: игрок без земли в матче (не в ростере / не успел к спавну). */
+  isLateJoiner(): boolean {
+    if (this.lobby.gameRecord !== undefined || !this.clientID) return false;
+    const me = this.gameView.myPlayer();
+    if (me === null) return true;
+    return !me.hasSpawned() && !this.canSpawnNow();
+  }
+
+  private lateJoinAt(x: number, y: number): void {
+    if (!this.isActive || !this.firstTickRendered || !this.isLateJoiner())
+      return;
+    const cell = this.renderer.transformHandler.screenToWorldCoordinates(x, y);
+    if (!this.gameView.isValidCoord(cell.x, cell.y)) return;
+    this.tryLateJoin(this.gameView.ref(cell.x, cell.y));
+  }
+
+  private tryLateJoin(tile: TileRef): boolean {
+    if (!this.isLateJoiner() || !this.gameView.isLand(tile)) return false;
+    const me = this.gameView.myPlayer();
+    if (this.gameView.hasOwner(tile)) {
+      const owner = this.gameView.owner(tile);
+      if (!owner.isPlayer() || owner.type() !== PlayerType.Bot) {
+        toast(translateText("heads_up_message.late_join_only_tribe"), "info");
+        return true;
+      }
+      this.eventBus.emit(new SendLateJoinIntentEvent(tile));
+      return true;
+    }
+    // Пустая суша: игроку не из ростера — спавн, пока спавн ещё разрешён.
+    if (
+      me === null &&
+      (this.gameView.inSpawnPhase() ||
+        this.gameView.elapsedGameSeconds() <= TERRON_SPAWN_GRACE_SECONDS)
+    ) {
+      this.eventBus.emit(new SendLateJoinIntentEvent(tile));
+      return true;
+    }
+    return false;
   }
 
   private inputEvent(event: MouseUpEvent) {
@@ -2170,6 +2224,9 @@ export class ClientGameRunner {
     }
     console.log(`clicked cell ${cell}`);
     const tile = this.gameView.ref(cell.x, cell.y);
+    // terron 14.10: ПОЗДНИЙ ВХОД — зашёл в идущий матч (или опоздал к спавну):
+    // клик по земле живого племени = взять его под контроль.
+    if (this.firstTickRendered && this.tryLateJoin(tile)) return;
     if (
       this.gameView.isLand(tile) &&
       !this.gameView.hasOwner(tile) &&
@@ -2750,7 +2807,9 @@ function showErrorModal(
         : "Looks like a graphics (WebGL/driver) failure. Restarting the browser or updating the GPU driver usually fixes it. Guide — ";
     const linkText = isRu ? "открыть инструкцию" : "open the guide";
     const gLink = document.createElement("a");
-    gLink.href = "/webgl2-not-supported";
+    // terron 12.10: в апке новое окно = системный браузер; относительный адрес
+    // из бандла уехал бы на localhost.
+    gLink.href = `${publicSiteOrigin()}/webgl2-not-supported`;
     gLink.target = "_blank";
     gLink.rel = "noopener noreferrer";
     gLink.textContent = linkText;

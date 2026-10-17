@@ -23,6 +23,18 @@ import {
 //   тайлах → полу-высота: площадь = (2hh)·(2hw), hw = hh·W/H ⇒ hh = √(S·H/(4W)).
 // Одинаково у движка (SplitExecution) и превью (SplitPreviewController) — иначе
 // нарисованный флаг разойдётся с вырезанным. ratio клэмпится [0,1].
+// terron 01.10 (абуз из беты): доля Раскола считается от ВСЕЙ армии — на руках +
+// в идущих атаках + на лодках и в десанте. Раньше только «на руках»: отправил всё
+// в десант, на руках ~0, каст на 100 % давал максимальный флаг почти даром.
+// Одна функция на движок (SplitExecution) и превью (SplitPreviewController).
+export function splitArmyRatio(
+  sent: number,
+  onHand: number,
+  inFlight: number,
+): number {
+  return Math.max(0, sent) / Math.max(1, onHand + Math.max(0, inFlight));
+}
+
 export function splitHalfHeight(ratio: number, landTiles: number): number {
   const r = Math.max(0, Math.min(1, ratio));
   const pct =

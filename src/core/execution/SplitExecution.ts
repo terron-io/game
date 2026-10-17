@@ -35,6 +35,7 @@ import {
 import { TileRef } from "../game/GameMap";
 import {
   isSplitTTile,
+  splitArmyRatio,
   splitHalfHeight,
   splitTShape,
 } from "../game/SplitGeometry";
@@ -146,9 +147,17 @@ export class SplitExecution implements Execution {
   // Захват пачки основы нацией (эффект расползающегося раскола за ~1-2с).
   private peelStep(): void {
     const nation = this.nation!;
+    const mg = this.mg;
+    const victimSmall = this.victim?.smallID() ?? -1;
     let n = Math.min(this.peelBudget, this.peelQueue.length);
     while (n-- > 0) {
-      nation.conquer(this.peelQueue.shift()!);
+      const t = this.peelQueue.shift()!;
+      // terron 13.10: очередь собрана в момент раскола, а «вспышка» идёт
+      // секундами. За это время тайл могли затопить (Реки вспять/Терраформинг)
+      // или отбить — conquer() воды бросает и роняет симуляцию у ВСЕХ.
+      // Берём только сушу, всё ещё принадлежащую жертве.
+      if (!mg.isLand(t) || mg.ownerID(t) !== victimSmall) continue;
+      nation.conquer(t);
     }
   }
 
@@ -177,7 +186,11 @@ export class SplitExecution implements Execution {
     // текущих), не от абсолюта. ratio = вложено / всего (до списания). Полу-ширина —
     // по соотношению сторон. Площадь флага — доля СУШИ КАРТЫ (06.08), поэтому
     // передаём numLandTiles: превью на клиенте берёт то же число из GameView.
-    const ratio = this.troops / Math.max(1, attacker.troops());
+    const ratio = splitArmyRatio(
+      this.troops,
+      attacker.troops(),
+      troopsInFlight(attacker),
+    );
     const hh = splitHalfHeight(ratio, mg.numLandTiles());
     const hw = Math.floor((hh * TERRON_SPLIT_ASPECT_W) / TERRON_SPLIT_ASPECT_H);
     const cx = mg.x(this.dst);
@@ -217,17 +230,19 @@ export class SplitExecution implements Execution {
       mg.stats().ultimateChosen(attacker, UnitType.Split);
     }
 
-    // Население нации: пропорция «войск жертвы × доля отколотых тайлов» × множитель
-    // (иначе для больших стран сепаратист выходил дохлым). Кап — войска жертвы.
+    // Население (01.10): жертва теряет ровно долю отколотой земли — «войска ×
+    // отколотые тайлы / все её тайлы», не больше. Сепаратист получает эту долю
+    // ×TROOP_MULT (сверх неё — из воздуха, иначе страну сразу сметают) плюс все
+    // войска, вложенные атакующим: «ты финансируешь сепаратистов».
     const victimTilesBefore = victim.numTilesOwned();
-    let nationTroops = 0;
+    let victimShare = 0;
     if (victimTilesBefore > 0) {
-      nationTroops = Math.floor(
-        (victim.troops() * baseTiles.length * TERRON_SPLIT_TROOP_MULT) /
-          victimTilesBefore,
+      victimShare = Math.floor(
+        (victim.troops() * baseTiles.length) / victimTilesBefore,
       );
-      if (nationTroops > 0) nationTroops = victim.removeTroops(nationTroops);
+      if (victimShare > 0) victimShare = victim.removeTroops(victimShare);
     }
+    const nationTroops = victimShare * TERRON_SPLIT_TROOP_MULT + spent;
 
     // Создаём НАЦИЮ-сепаратиста «Независимая {ник жертвы}». Первый тайл основы
     // отдаём сразу (нужен как спавн), остальное — «вспышкой» в peelStep.
@@ -325,4 +340,14 @@ export class SplitExecution implements Execution {
   activeDuringSpawnPhase(): boolean {
     return false;
   }
+}
+
+/** Войска игрока вне руки: идущие атаки + лодки и десант в пути. */
+export function troopsInFlight(p: Player): number {
+  let sum = 0;
+  for (const a of p.outgoingAttacks()) sum += Math.max(0, a.troops());
+  for (const u of p.units(UnitType.TransportShip, UnitType.AirborneAssault)) {
+    sum += Math.max(0, u.troops());
+  }
+  return sum;
 }

@@ -6,6 +6,7 @@ import { GameView } from "../../../core/game/GameView";
 import { getMyProfile } from "../../Api";
 import { isLoggedIn } from "../../Auth";
 import { Controller } from "../../Controller";
+import { isSkinDemoActive } from "../../SkinDemoState";
 import { L } from "../../Utils";
 
 // terron: трекер задач после обучения. MVP-цепочка (выводится справа-сверху):
@@ -233,6 +234,8 @@ export class TaskTracker extends LitElement implements Controller {
   }
 
   render() {
+    // terron 06.10: в демо скина квесты не засчитываются — и не обещаем их
+    if (isSkinDemoActive()) return html``;
     // terron (19.07): в РЕПЛЕЕ квест-трекер бессмыслен («Выживи 5 минут» у
     // зрителя) — не показываем, как и обучение (SpawnTutorial.suppressed).
     try {

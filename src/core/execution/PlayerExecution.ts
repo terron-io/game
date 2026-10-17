@@ -27,7 +27,10 @@ import { calculateBoundingBox, getMode, inscribed, simpleHash } from "../Util";
 import { detonateDroneBlast } from "./SuicideDroneExecution";
 
 interface ClusterTraversalState {
-  visited: Uint32Array;
+  // terron 14.10 ПАМЯТЬ: штампы — 2 байта на тайл, а не 4 (два массива на всю
+  // карту живут весь матч: на 2.8 Мпикс это 11 МБ вместо 22). Переполнение
+  // счётчика поколений — сброс раз в 65 535 пересчётов (bumpGeneration).
+  visited: Uint16Array;
   /**
    * terron ПЕРФ (08.08): принадлежность тайла набору границ — ШТАМПОМ ПОКОЛЕНИЯ,
    * а не поиском в Set. Замер внутри `removeClusters` (временная инструментация)
@@ -36,8 +39,13 @@ interface ClusterTraversalState {
    * `borderTiles.has(tile)`. Один проход по границам заменяет тысячи
    * хеш-поисков чтением из массива.
    */
-  member: Uint32Array;
+  member: Uint16Array;
   gen: number;
+  // terron 14.10 ПАМЯТЬ: тайлы всех кластеров одного пересчёта подряд в ОДНОМ
+  // буфере (кластеры делят границу, так что суммарно их не больше её размера)
+  // и общий стек обхода — вместо нового массива на кластер каждый пересчёт.
+  clusterBuf: Int32Array;
+  stack: TileRef[];
 }
 
 // Per-game traversal state used by calculateClusters() to avoid per-player buffers.
@@ -82,6 +90,9 @@ export class PlayerExecution implements Execution {
 
   tick(ticks: number) {
     this.player.decayRelations();
+    // terron 07.10: ЛЕНД-ЛИЗ — платежи рассрочки, поставка в слот, арест
+    // зданий «Изгоя». Без ульты и долгов — пара сравнений. LENDLEASE.md
+    this.player.tickLendLease();
     // terron: РЕВАНШИЗМ — обновляем исторический пик территории (детерминированно).
     this.player.updateMaxTiles();
     for (const u of this.player.units()) {
@@ -146,9 +157,13 @@ export class PlayerExecution implements Execution {
     // ульт-здания вообще есть (Set в PlayerImpl ведётся на постройке/захвате/
     // сносе, то есть ⊇ ульт среди units()). Иначе это сотни юнитов каждый тик
     // у каждого игрока впустую.
+    // terron 07.10: ПРОМЫШЛЕННЫЙ ШПИОНАЖ — пока стоит штаб шпионажа, захваченные
+    // ульты не взрываются (их пассивки «вечные», пока здания твои). Снесли штаб —
+    // отсчёт снова в силе, и просроченные взорвутся на этом же тике. SPY.md
     if (
       TERRON_CAPTURED_ULT_SELFDESTRUCT_TICKS > 0 &&
-      this.player.hasUltBuildings()
+      this.player.hasUltBuildings() &&
+      !this.player.hasUltimate(UnitType.Espionage)
     ) {
       for (const u of this.player.units()) {
         if (!Ultimates.has(u.type()) || u.isUnderConstruction()) continue;
@@ -301,6 +316,14 @@ export class PlayerExecution implements Execution {
     if (this.player.isImmuneToCollapse()) {
       return;
     }
+    // terron 16.10 (матч Z4By14xp): зашедший в идущий матч берёт племя, а вокруг
+    // уже стоит кольцо чужой земли — правило анклавов отдавало всё пятно
+    // окружившему через пару секунд «Защиты». Пока защита позднего входа идёт,
+    // анклавы зашедшего не схлопываются вовсе (захват идёт кольцами, пятно
+    // рвётся намеренно).
+    if (this.mg.ticks() < this.player.lateJoinImmuneUntil()) {
+      return;
+    }
     const clusters = this.calculateClusters();
 
     if (clusters.length === 0) {
@@ -310,9 +333,9 @@ export class PlayerExecution implements Execution {
 
     // Find the largest cluster with a single linear scan (O(n)).
     let largestIndex = 0;
-    let largestSize = clusters[0].size;
+    let largestSize = clusters[0].length;
     for (let i = 1; i < clusters.length; i++) {
-      const size = clusters[i].size;
+      const size = clusters[i].length;
       if (size > largestSize) {
         largestSize = size;
         largestIndex = i;
@@ -334,7 +357,14 @@ export class PlayerExecution implements Execution {
       largestCluster,
       largestClusterBox,
     );
-    if (surroundedBy && !surroundedBy.isFriendly(this.player)) {
+    // terron 16.10 (решение владельца: «игрок должен играть дальше»): главное
+    // пятно зашедшего НИКОГДА не отбирается кольцом — при обычном спавне игрок
+    // встаёт на пустую землю и в готовое кольцо не попадает, а зашедший берёт
+    // племя там, где оно стоит, и кольцо может быть уже замкнуто. Убить его
+    // можно только атакой, как любого. Отрезанные мелкие куски — ниже, по
+    // обычным правилам. Признак «зашёл в идущий матч» — защита когда-то стояла.
+    const lateJoiner = this.player.lateJoinImmuneUntil() > 0;
+    if (surroundedBy && !surroundedBy.isFriendly(this.player) && !lateJoiner) {
       this.removeCluster(largestCluster, beachheads);
     }
 
@@ -417,7 +447,7 @@ export class PlayerExecution implements Execution {
   }
 
   private surroundedBySamePlayer(
-    cluster: Set<TileRef>,
+    cluster: Int32Array,
     clusterBox: { min: Cell; max: Cell },
   ): false | Player {
     const enemies = new Set<number>();
@@ -427,27 +457,50 @@ export class PlayerExecution implements Execution {
       maxX = -Infinity,
       maxY = -Infinity;
 
-    for (const tile of cluster) {
+    // terron 14.10 ПАМЯТЬ: индексный цикл и соседи арифметикой (порядок лево/право/
+    // верх/низ, как у forEachNeighbor) — без итератора по массиву и без замыкания
+    // на каждый тайл кластера. Результат тот же.
+    const w = this.mg.width();
+    const h = this.mg.height();
+    const mySmallID = this.player.smallID();
+    for (let i = 0; i < cluster.length; i++) {
+      const tile = cluster[i];
       let hasUnownedNeighbor = false;
       if (this.mg.isOceanShore(tile) || this.mg.isOnEdgeOfMap(tile)) {
         return false;
       }
-      this.mg.forEachNeighbor(tile, (n) => {
+      const tx = tile % w;
+      const ty = (tile / w) | 0;
+      for (let k = 0; k < 4; k++) {
+        let n: TileRef;
+        if (k === 0) {
+          if (tx === 0) continue;
+          n = tile - 1;
+        } else if (k === 1) {
+          if (tx + 1 >= w) continue;
+          n = tile + 1;
+        } else if (k === 2) {
+          if (ty === 0) continue;
+          n = tile - w;
+        } else {
+          if (ty + 1 >= h) continue;
+          n = tile + w;
+        }
         if (!this.mg.hasOwner(n)) {
           hasUnownedNeighbor = true;
-          return;
+          continue;
         }
         const ownerId = this.mg.ownerID(n);
-        if (ownerId !== this.player.smallID()) {
+        if (ownerId !== mySmallID) {
           enemies.add(ownerId);
-          const px = this.mg.x(n);
-          const py = this.mg.y(n);
+          const px = n % w;
+          const py = (n / w) | 0;
           minX = Math.min(minX, px);
           minY = Math.min(minY, py);
           maxX = Math.max(maxX, px);
           maxY = Math.max(maxY, py);
         }
-      });
+      }
       if (hasUnownedNeighbor) {
         return false;
       }
@@ -470,28 +523,49 @@ export class PlayerExecution implements Execution {
     return false;
   }
 
-  private isSurrounded(cluster: Set<TileRef>): boolean {
+  private isSurrounded(cluster: Int32Array): boolean {
     let hasEnemy = false;
     let minX = Infinity,
       minY = Infinity,
       maxX = -Infinity,
       maxY = -Infinity;
-    for (const tr of cluster) {
+    // terron 14.10 ПАМЯТЬ: как в surroundedBySamePlayer — без итератора и замыкания.
+    const w = this.mg.width();
+    const h = this.mg.height();
+    const mySmallID = this.player.smallID();
+    for (let i = 0; i < cluster.length; i++) {
+      const tr = cluster[i];
       if (this.mg.isShore(tr) || this.mg.isOnEdgeOfMap(tr)) {
         return false;
       }
-      this.mg.forEachNeighbor(tr, (n) => {
+      const tx = tr % w;
+      const ty = (tr / w) | 0;
+      for (let k = 0; k < 4; k++) {
+        let n: TileRef;
+        if (k === 0) {
+          if (tx === 0) continue;
+          n = tr - 1;
+        } else if (k === 1) {
+          if (tx + 1 >= w) continue;
+          n = tr + 1;
+        } else if (k === 2) {
+          if (ty === 0) continue;
+          n = tr - w;
+        } else {
+          if (ty + 1 >= h) continue;
+          n = tr + w;
+        }
         const owner = this.mg.owner(n);
-        if (owner.isPlayer() && this.mg.ownerID(n) !== this.player.smallID()) {
+        if (owner.isPlayer() && this.mg.ownerID(n) !== mySmallID) {
           hasEnemy = true;
-          const x = this.mg.x(n);
-          const y = this.mg.y(n);
+          const x = n % w;
+          const y = (n / w) | 0;
           minX = Math.min(minX, x);
           minY = Math.min(minY, y);
           maxX = Math.max(maxX, x);
           maxY = Math.max(maxY, y);
         }
-      });
+      }
     }
     if (!hasEnemy) {
       return false;
@@ -502,10 +576,11 @@ export class PlayerExecution implements Execution {
   }
 
   private removeCluster(
-    cluster: Set<TileRef>,
+    cluster: Int32Array,
     beachheads: ReadonlySet<TileRef> = EMPTY_TILE_SET,
   ) {
-    for (const t of cluster) {
+    for (let i = 0; i < cluster.length; i++) {
+      const t = cluster[i];
       if (this.mg?.ownerID(t) !== this.player?.smallID()) {
         // Other removeCluster operations could change tile owners,
         // so double check.
@@ -518,14 +593,16 @@ export class PlayerExecution implements Execution {
       return;
     }
 
-    const firstTile = cluster.values().next().value;
+    const firstTile = cluster[0];
     if (!firstTile) {
       return;
     }
 
+    const regionGen = this.bumpGeneration();
+    const regionVisited = this.traversalState().visited;
     const tiles = this.floodFillWithGen(
-      this.bumpGeneration(),
-      this.traversalState().visited,
+      regionGen,
+      regionVisited,
       [firstTile],
       (tile, cb) => this.mg.forEachNeighbor(tile, cb),
       (tile) => this.mg.ownerID(tile) === this.player.smallID(),
@@ -535,12 +612,13 @@ export class PlayerExecution implements Execution {
     // (иммунитет). Проверяем по РЕГИОНУ, а не по border-кластеру: тайл высадки часто
     // внутренний. Спека: airport.md.
     if (beachheads.size > 0) {
+      // Принадлежность региону — штамп этого обхода (tiles — массив).
       for (const bh of beachheads) {
-        if (tiles.has(bh)) return;
+        if (regionVisited[bh] === regionGen) return;
       }
     }
 
-    if (this.player.numTilesOwned() === tiles.size) {
+    if (this.player.numTilesOwned() === tiles.length) {
       this.mg.conquerPlayer(capturing, this.player);
     }
 
@@ -549,7 +627,7 @@ export class PlayerExecution implements Execution {
     }
   }
 
-  private getCapturingPlayer(cluster: Set<TileRef>): Player | null {
+  private getCapturingPlayer(cluster: Int32Array): Player | null {
     const neighbors = new Map<Player, number>();
     for (const t of cluster) {
       this.mg.forEachNeighbor(t, (neighbor) => {
@@ -591,7 +669,7 @@ export class PlayerExecution implements Execution {
     return getMode(neighbors);
   }
 
-  private calculateClusters(): Set<TileRef>[] {
+  private calculateClusters(): Int32Array[] {
     const borderTiles = this.player.borderTiles();
     if (borderTiles.size === 0) return [];
 
@@ -604,21 +682,42 @@ export class PlayerExecution implements Execution {
     // Раньше на её месте был `borderTiles.has(tile)`, и звался он на каждого из
     // восьми соседей КАЖДОГО пограничного тайла.
     for (const t of borderTiles) member[t] = currentGen;
-    const isMember = (tile: TileRef) => member[tile] === currentGen;
 
-    const clusters: Set<TileRef>[] = [];
+    // Кластер — только пограничные тайлы, каждый попадает ровно в один, так что
+    // буфера размером с границу хватает на все кластеры.
+    if (state.clusterBuf.length < borderTiles.size) {
+      state.clusterBuf = new Int32Array(Math.ceil(borderTiles.size * 1.25));
+    }
+    const buf = state.clusterBuf;
+    const stack = state.stack;
+    let len = 0;
+    const bounds: number[] = [];
+    // Обход тот же, что у floodFillWithGen (стек, соседи с диагоналями), — порядок
+    // тайлов в кластере прежний.
+    const visit = (neighbor: TileRef): void => {
+      if (visited[neighbor] === currentGen) return;
+      if (member[neighbor] !== currentGen) return;
+      visited[neighbor] = currentGen;
+      buf[len++] = neighbor;
+      stack.push(neighbor);
+    };
 
     for (const startTile of borderTiles) {
       if (visited[startTile] === currentGen) continue;
-
-      const cluster = this.floodFillWithGen(
-        currentGen,
-        visited,
-        [startTile],
-        (tile, cb) => this.mg.forEachNeighborWithDiag(tile, cb),
-        isMember,
-      );
-      clusters.push(cluster);
+      const from = len;
+      visited[startTile] = currentGen;
+      buf[len++] = startTile;
+      stack.length = 0;
+      stack.push(startTile);
+      while (stack.length > 0) {
+        this.mg.forEachNeighborWithDiag(stack.pop()!, visit);
+      }
+      bounds.push(from, len);
+    }
+    // Окна создаём ПОСЛЕ заполнения: буфер за время обхода не перевыделяется.
+    const clusters: Int32Array[] = [];
+    for (let i = 0; i < bounds.length; i += 2) {
+      clusters.push(buf.subarray(bounds[i], bounds[i + 1]));
     }
     return clusters;
   }
@@ -639,9 +738,11 @@ export class PlayerExecution implements Execution {
     let state = traversalStates.get(this.mg);
     if (!state || state.visited.length < totalTiles) {
       state = {
-        visited: new Uint32Array(totalTiles),
-        member: new Uint32Array(totalTiles),
+        visited: new Uint16Array(totalTiles),
+        member: new Uint16Array(totalTiles),
         gen: 0,
+        clusterBuf: new Int32Array(0),
+        stack: [],
       };
       traversalStates.set(this.mg, state);
     }
@@ -651,7 +752,7 @@ export class PlayerExecution implements Execution {
   private bumpGeneration(): number {
     const state = this.traversalState();
     state.gen++;
-    if (state.gen === 0xffffffff) {
+    if (state.gen === 0xffff) {
       state.visited.fill(0);
       state.member.fill(0); // штампы принадлежности живут в том же поколении
       state.gen = 1;
@@ -661,19 +762,23 @@ export class PlayerExecution implements Execution {
 
   private floodFillWithGen(
     currentGen: number,
-    visited: Uint32Array,
+    visited: Uint16Array,
     startTiles: TileRef[],
     neighborFn: (tile: TileRef, callback: (neighbor: TileRef) => void) => void,
     includeFn: (tile: TileRef) => boolean,
-  ): Set<TileRef> {
-    const result = new Set<TileRef>();
+  ): TileRef[] {
+    // terron 14.10 ПАМЯТЬ: результат — массив, а не Set. Уникальность и так даёт
+    // штамп поколения в visited, а рост хеш-таблицы Set был ~6 % всего мусора
+    // симуляции (на каждом пересчёте анклавов — вся граница страны). Порядок
+    // элементов = порядок вставки, как и у Set.
+    const result: TileRef[] = [];
     const stack: TileRef[] = [];
 
     for (const start of startTiles) {
       if (visited[start] === currentGen) continue;
       if (!includeFn(start)) continue;
       visited[start] = currentGen;
-      result.add(start);
+      result.push(start);
       stack.push(start);
     }
 
@@ -688,7 +793,7 @@ export class PlayerExecution implements Execution {
         return;
       }
       visited[neighbor] = currentGen;
-      result.add(neighbor);
+      result.push(neighbor);
       stack.push(neighbor);
     };
     while (stack.length > 0) {

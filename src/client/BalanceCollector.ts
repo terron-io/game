@@ -49,6 +49,19 @@ function readStore(): BalanceStore {
   return { samples: [] };
 }
 
+// terron 15.10: сбор выключен (Config.extendedEconomyLog) — снимки, накопленные
+// раньше, лежат в localStorage мёртвым грузом и отнимают квоту. Чистим раз.
+let staleDropped = false;
+function dropStaleStoreOnce(): void {
+  if (staleDropped) return;
+  staleDropped = true;
+  try {
+    localStorage.removeItem(BALANCE_LS_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
 export function collectBalance(
   game: GameView,
   gu: GameUpdateViewData,
@@ -74,7 +87,10 @@ export function collectBalance(
       if (pu.econGold !== undefined) latestEcon.set(pu.id, pu.econGold);
     }
   }
-  if (latestEcon.size === 0) return;
+  if (latestEcon.size === 0) {
+    dropStaleStoreOnce();
+    return;
+  }
 
   // Троттлинг: снимок раз в SAMPLE_EVERY_TICKS.
   if (lastSampleTick >= 0 && tick - lastSampleTick < SAMPLE_EVERY_TICKS) return;

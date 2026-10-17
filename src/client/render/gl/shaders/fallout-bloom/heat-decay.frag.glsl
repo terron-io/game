@@ -8,12 +8,15 @@ uniform vec2 uMapSize;
 uniform float uDecay;
 out vec4 fragColor;
 void main() {
-  ivec2 tc = ivec2(gl_FragCoord.xy);
+  // terron 14.10: тексель FBO → тайл (раскладка карты, MapLayout.ts).
+  ivec2 tcTex = ivec2(gl_FragCoord.xy);
+  if (!txInMap(tcTex)) discard;
+  ivec2 tc = txMap(tcTex);
   if (tc.x >= int(uMapSize.x) || tc.y >= int(uMapSize.y)) discard;
 
-  float heat = texelFetch(uHeatTex, tc, 0).r;
-  uint curr = texelFetch(uTileTex, tc, 0).r;
-  uint prev = texelFetch(uPrevTileTex, tc, 0).r;
+  float heat = texelFetch(uHeatTex, mapTx(tc), 0).r;
+  uint curr = texelFetch(uTileTex, mapTx(tc), 0).r;
+  uint prev = texelFetch(uPrevTileTex, mapTx(tc), 0).r;
 
   bool wasFallout = (prev & (1u << FALLOUT_BIT)) != 0u;
   bool isFallout  = (curr & (1u << FALLOUT_BIT)) != 0u;

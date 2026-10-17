@@ -79,6 +79,9 @@ import { spawnOverlayProgramSources } from "../passes/SpawnOverlayPass";
 import { structureProgramSources } from "../passes/StructurePass";
 import { unitProgramSources } from "../passes/UnitPass";
 import { fxSpriteProgramSources } from "../passes/fx-pass/FxSpritePass";
+import { iconProgramSources } from "../passes/name-pass/IconProgram";
+import { statusIconProgramSources } from "../passes/name-pass/StatusIconProgram";
+import { textProgramSources } from "../passes/name-pass/TextProgram";
 
 export type ProgramPair = readonly [string, string];
 
@@ -94,12 +97,30 @@ export function eagerProgramPairs(
   return [
     // --- карта и границы ---
     [shaderSrc(terrainVertSrc, { MAP_W: mapW, MAP_H: mapH }), terrainFragSrc],
-    [overlayVertSrc, shaderSrc(territoryFragSrc, { PALETTE_SIZE: palette, ...TILE_DEFINES })],
-    [fullscreenNoUvVertSrc, shaderSrc(borderComputeFragSrc, { ...TILE_DEFINES })],
-    [borderScatterVertSrc, shaderSrc(borderComputeFragSrc, { ...TILE_DEFINES })],
-    [borderStampVertSrc, shaderSrc(borderStampFragSrc, { PALETTE_SIZE: palette, ...TILE_DEFINES })],
-    [overlayVertSrc, shaderSrc(trailFragSrc, { PALETTE_SIZE: palette, ...TILE_DEFINES })],
-    [coverageVertSrc, shaderSrc(coverageFragSrc, { OWNER_MASK: TILE_DEFINES.OWNER_MASK })],
+    [
+      overlayVertSrc,
+      shaderSrc(territoryFragSrc, { PALETTE_SIZE: palette, ...TILE_DEFINES }),
+    ],
+    [
+      fullscreenNoUvVertSrc,
+      shaderSrc(borderComputeFragSrc, { ...TILE_DEFINES }),
+    ],
+    [
+      borderScatterVertSrc,
+      shaderSrc(borderComputeFragSrc, { ...TILE_DEFINES }),
+    ],
+    [
+      borderStampVertSrc,
+      shaderSrc(borderStampFragSrc, { PALETTE_SIZE: palette, ...TILE_DEFINES }),
+    ],
+    [
+      overlayVertSrc,
+      shaderSrc(trailFragSrc, { PALETTE_SIZE: palette, ...TILE_DEFINES }),
+    ],
+    [
+      coverageVertSrc,
+      shaderSrc(coverageFragSrc, { OWNER_MASK: TILE_DEFINES.OWNER_MASK }),
+    ],
 
     // --- объекты на карте ---
     structureProgramSources(),
@@ -119,5 +140,12 @@ export function eagerProgramPairs(
     [worldTextVertSrc, worldTextFragSrc],
     [samRadiusVertSrc, samRadiusFragSrc],
     [structureLevelVertSrc, structureLevelFragSrc],
+
+    // --- ники стран (terron 04.10): были промахом прогрева — 4 синхронные
+    // сборки ≈ 0.9 с фазы «п:namePass» (slow_renderer_build). Отладочный
+    // контур рамок ников собирается лениво (только при nameDebug).
+    textProgramSources(),
+    iconProgramSources(),
+    statusIconProgramSources(),
   ];
 }

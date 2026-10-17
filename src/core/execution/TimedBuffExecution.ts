@@ -3,7 +3,7 @@
 // Требование владельца (23.08): «когда мы кастуем индустриальную революцию,
 // надо создавать здание, которое уничтожится, когда таймер кончится… и кейс,
 // когда она уже висит на цели, надо покрывать… тоже унифицируй код, чтобы
-// говнище не разводить, это вроде тупо наследование».
+// кашу не разводить, это вроде тупо наследование».
 //
 // ЗАЧЕМ. Раньше каждый временной эффект (Индустриальная революция, Передышка,
 // Пакт, Олимпиада) жил невидимым счётчиком внутри игрока: снаружи не понять,
@@ -15,7 +15,15 @@
 // может существовать ОДНО баф-здание. Второй каст на ту же страну не
 // продлевает и не стакается — он просто не проходит. Правило живёт ЗДЕСЬ,
 // в одной точке, а не в каждом касте.
-import { Execution, Game, MessageType, Player, TimedBuffs, Unit, UnitType } from "../game/Game";
+import {
+  Execution,
+  Game,
+  MessageType,
+  Player,
+  TimedBuffs,
+  Unit,
+  UnitType,
+} from "../game/Game";
 import { TileRef } from "../game/GameMap";
 
 export abstract class TimedBuffExecution implements Execution {
@@ -91,7 +99,8 @@ export abstract class TimedBuffExecution implements Execution {
     }
 
     this.expiresAt = ticks + this.durationTicks();
-    this.marker = this.caster.buildUnit(this.markerType(), this.tile, {});
+    // Маркер бесплатный: цену каста списал applyTo (иначе платили дважды).
+    this.marker = this.caster.buildUnitPrepaid(this.markerType(), this.tile, {});
     this.marker.setRailEta(this.durationTicks());
   }
 

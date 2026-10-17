@@ -62,11 +62,97 @@ export const KEYBINDS_KEY = "settings.keybinds";
 export const GRAPHICS_KEY = "settings.graphics";
 
 /** terron: раскладки прицельного управления (порядок = порядок в настройках). */
-export const AIM_LAYOUTS = ["classic", "g", "flanks", "fan"] as const;
+export const AIM_LAYOUTS = [
+  "classic",
+  "thumb",
+  "strip",
+  "g",
+  "flanks",
+  "fan",
+] as const;
 export type AimLayout = (typeof AIM_LAYOUTS)[number];
+
+/**
+ * terron 15.10 (владелец: «под пальцем не должно было попасть на прод»): схемы
+ * лаборатории /ui живут ТОЛЬКО на деве (и локально). На проде их нет в
+ * настройках, а сохранённый выбор читается как классика.
+ */
+// terron 16.10 (владелец: «выкатывай на прод это всё»): «Под пальцем»
+// (thumb = «Быстрое» в настройках) вышло на прод — схема по умолчанию для
+// телефонов. В лаборатории осталась только «Полоса».
+export const LAB_AIM_LAYOUTS: readonly AimLayout[] = ["strip"];
+
+function defaultAimLayout(): AimLayout {
+  try {
+    const touch =
+      globalThis.matchMedia?.("(pointer: coarse)")?.matches === true;
+    return touch ? "thumb" : "classic";
+  } catch {
+    return "classic";
+  }
+}
+
+export function labAimLayoutsAllowed(): boolean {
+  try {
+    const loc = globalThis.location;
+    if (loc === undefined) return true; // тесты в node
+    const h = loc.hostname;
+    // localhost без порта — офлайн-бандл нативной апки, это прод.
+    const localDev =
+      (h === "localhost" || h === "127.0.0.1") && loc.port !== "";
+    return h.startsWith("dev.") || localDev;
+  } catch {
+    return false;
+  }
+}
 
 export class UserSettings {
   private static cache = new Map<string, string | null>();
+
+  /**
+   * terron 16.10 (владелец: «запоминай настройки на аккаунте, разница
+   * телефоны–десктопы»): куда сообщать о смене любого `settings.*` — ставит
+   * клиентский SettingsSync (отправка на аккаунт). Ядру он не нужен.
+   */
+  static onPersist: ((key: string, value: string | null) => void) | null =
+    null;
+
+  /**
+   * Применить настройки с аккаунта: пишет в localStorage и кэш, шлёт обычное
+   * событие смены (компоненты перечитают), но НЕ зовёт onPersist — иначе
+   * пришедшее с сервера тут же уезжало бы обратно.
+   */
+  static applyRemote(vals: Record<string, string>): void {
+    const s = new UserSettings();
+    for (const [k, v] of Object.entries(vals)) {
+      if (!k.startsWith("settings.")) continue;
+      if (UserSettings.cache.get(k) === v && localStorage.getItem(k) === v)
+        continue;
+      try {
+        localStorage.setItem(k, v);
+      } catch {
+        /* хранилище запрещено — живём на кэше */
+      }
+      UserSettings.cache.set(k, v);
+      s.emitChange(k, v);
+    }
+  }
+
+  /** Все сохранённые `settings.*` этого устройства (первая выгрузка на аккаунт). */
+  static localSettings(): Record<string, string> {
+    const out: Record<string, string> = {};
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k === null || !k.startsWith("settings.")) continue;
+        const v = localStorage.getItem(k);
+        if (v !== null) out[k] = v;
+      }
+    } catch {
+      /* нет хранилища — нечего выгружать */
+    }
+    return out;
+  }
 
   private emitChange(key: string, value: any): void {
     try {
@@ -92,6 +178,7 @@ export class UserSettings {
   private setCached(key: string, value: string, emitChange: boolean = true) {
     localStorage.setItem(key, value);
     UserSettings.cache.set(key, value);
+    if (key.startsWith("settings.")) UserSettings.onPersist?.(key, value);
     if (emitChange) {
       this.emitChange(key, value);
     }
@@ -100,6 +187,7 @@ export class UserSettings {
   public removeCached(key: string, emitChange: boolean = true) {
     localStorage.removeItem(key);
     UserSettings.cache.set(key, null);
+    if (key.startsWith("settings.")) UserSettings.onPersist?.(key, null);
     if (emitChange) {
       this.emitChange(key, null);
     }
@@ -246,10 +334,43 @@ export class UserSettings {
    * не должно меняться у человека само. Остальные — прицельные раскладки.
    */
   aimLayout(): AimLayout {
-    const v = this.getString("settings.aimLayout", "classic");
-    return (AIM_LAYOUTS as readonly string[]).includes(v)
-      ? (v as AimLayout)
-      : "classic";
+    // terron 15.10 вечер (владелец: «делай его базовым для телефонов на деве»):
+    // на деве у ТАЧ-устройства без своего выбора — «Под пальцем». Выбор игрока
+    // (в том числе «Классика») сильнее; прод не трогаем (гейт лабораторных схем).
+    const v = this.getString("settings.aimLayout", defaultAimLayout());
+    if (!(AIM_LAYOUTS as readonly string[]).includes(v)) return "classic";
+    if (LAB_AIM_LAYOUTS.includes(v as AimLayout) && !labAimLayoutsAllowed())
+      return "classic";
+    return v as AimLayout;
+  }
+
+  /**
+   * terron 16.10 (владелец: «позицию прицела тоже храни в настройках
+   * аккаунта, отдельно телефоны»): где стоит мушка — доли ширины и высоты
+   * экрана (переживают поворот и другой размер). null — по центру.
+   */
+  aimCursor(): { fx: number; fy: number } | null {
+    const raw = this.getString("settings.aimCursor", "");
+    const m = /^(\d*\.?\d+),(\d*\.?\d+)$/.exec(raw);
+    if (m === null) return null;
+    const fx = Number(m[1]);
+    const fy = Number(m[2]);
+    if (!(fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1)) return null;
+    return { fx, fy };
+  }
+
+  setAimCursor(fx: number, fy: number) {
+    const r = (v: number) => Math.min(1, Math.max(0, v)).toFixed(3);
+    this.setString("settings.aimCursor", `${r(fx)},${r(fy)}`);
+  }
+
+  /** terron 16.10: ряд кнопок прицела убран свайпом вниз (телефон). */
+  aimPadHidden(): boolean {
+    return this.getBool("settings.aimPadHidden", false);
+  }
+
+  setAimPadHidden(v: boolean) {
+    this.setBool("settings.aimPadHidden", v);
   }
 
   setAimLayout(layout: AimLayout) {

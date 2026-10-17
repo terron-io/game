@@ -1,12 +1,29 @@
 import { Game, Player, TerraNullius } from "../../game/Game";
 import { TileRef } from "../../game/GameMap";
+import { beginTileWalk } from "../../game/TileScratch";
 import { DebugSpan } from "../../utilities/DebugSpan";
 import { PathFinding } from "../PathFinder";
 import { AStarWaterBounded } from "../algorithms/AStar.WaterBounded";
 
+
 type Owner = Player | TerraNullius;
 
 const REFINE_MAX_SEARCH_AREA = 100 * 100;
+
+// terron 15.10 ПЕРФ: берег отправки десанта. Нации считают его дважды подряд
+// для одной и той же пары «игрок → цель»: в sendBoatAttack (canBuild) и снова
+// в TransportShipExecution.init — поиск пути по воде от ВСЕХ береговых тайлов
+// игрока (3.7 % времени симуляции на реплее New World). Ответ зависит только
+// от границы игрока (её состава и порядка), рельефа и водного графа — при
+// совпадении всех трёх версий он тот же самый, считать заново незачем.
+interface ShoreByWaterEntry {
+  borderVersion: number;
+  terrainVersion: number;
+  waterGraphVersion: number;
+  result: TileRef | null;
+}
+const SHORE_BY_WATER_CACHE_MAX = 4096;
+const shoreByWaterCache = new WeakMap<Game, Map<number, ShoreByWaterEntry>>();
 
 export class SpatialQuery {
   private boundedAStar: AStarWaterBounded | null = null;
@@ -31,26 +48,61 @@ export class SpatialQuery {
     maxDist: number,
     predicate: (t: TileRef) => boolean,
   ): TileRef | null {
+    // terron 14.10 ПАМЯТЬ: раньше — map.bfs() (Set посещённых на весь круг
+    // радиуса 50, ~5 тыс. тайлов) + массив кандидатов + сортировка, на КАЖДЫЙ
+    // поиск берега для десанта (~6 % мусора симуляции). Теперь тот же обход в
+    // том же порядке (стек, соседи верх/низ/лево/право), посещённость — штамп
+    // поколения в общем массиве. Ответ — ПЕРВЫЙ в порядке обнаружения тайл с
+    // минимальным расстоянием: ровно его отдавала устойчивая сортировка.
     const map = this.game.map();
-    const candidates: TileRef[] = [];
+    const w = map.width();
+    const h = map.height();
+    // Общий на карту буфер-штамп (core/game/TileScratch.ts), 2 байта на тайл.
+    const st = beginTileWalk(map);
+    const gen = st.gen;
+    const seen = st.seen;
+    const stack = st.stack;
+    const fx = from % w;
+    const fy = (from / w) | 0;
+    const dist = (t: TileRef): number =>
+      Math.abs((t % w) - fx) + Math.abs(((t / w) | 0) - fy);
 
-    for (const tile of map.bfs(
-      from,
-      (_, t) => map.manhattanDist(from, t) <= maxDist,
-    )) {
-      if (predicate(tile)) {
-        candidates.push(tile);
+    let best: TileRef | null = null;
+    let bestDist = Infinity;
+    const discover = (t: TileRef): void => {
+      seen[t] = gen;
+      stack.push(t);
+      if (predicate(t)) {
+        const d = dist(t);
+        if (d < bestDist) {
+          bestDist = d;
+          best = t;
+        }
+      }
+    };
+    if (dist(from) <= maxDist) discover(from);
+    const lastRow = (h - 1) * w;
+    while (stack.length > 0) {
+      const c = stack.pop()!;
+      const x = c % w;
+      if (c >= w) {
+        const t = c - w;
+        if (seen[t] !== gen && dist(t) <= maxDist) discover(t);
+      }
+      if (c < lastRow) {
+        const t = c + w;
+        if (seen[t] !== gen && dist(t) <= maxDist) discover(t);
+      }
+      if (x !== 0) {
+        const t = c - 1;
+        if (seen[t] !== gen && dist(t) <= maxDist) discover(t);
+      }
+      if (x !== w - 1) {
+        const t = c + 1;
+        if (seen[t] !== gen && dist(t) <= maxDist) discover(t);
       }
     }
-
-    if (candidates.length === 0) return null;
-
-    // Sort by Manhattan distance to find actual nearest
-    candidates.sort(
-      (a, b) => map.manhattanDist(from, a) - map.manhattanDist(from, b),
-    );
-
-    return candidates[0];
+    return best;
   }
 
   /**
@@ -137,6 +189,36 @@ export class SpatialQuery {
    * Returns null for terra nullius (no borderTiles).
    */
   closestShoreByWater(owner: Owner, target: TileRef): TileRef | null {
+    if (!owner.isPlayer()) return null;
+    const gm = this.game;
+    let cache = shoreByWaterCache.get(gm);
+    if (cache === undefined) {
+      cache = new Map();
+      shoreByWaterCache.set(gm, cache);
+    }
+    const key = owner.smallID() * gm.width() * gm.height() + target;
+    const borderVersion = owner.borderVersion();
+    const terrainVersion = gm.terrainVersion();
+    const waterGraphVersion = gm.waterGraphVersion();
+    const hit = cache.get(key);
+    if (
+      hit !== undefined &&
+      hit.borderVersion === borderVersion &&
+      hit.terrainVersion === terrainVersion &&
+      hit.waterGraphVersion === waterGraphVersion
+    ) {
+      return hit.result;
+    }
+    const result = this.closestShoreByWaterUncached(owner, target);
+    if (cache.size >= SHORE_BY_WATER_CACHE_MAX) cache.clear();
+    cache.set(key, { borderVersion, terrainVersion, waterGraphVersion, result });
+    return result;
+  }
+
+  private closestShoreByWaterUncached(
+    owner: Owner,
+    target: TileRef,
+  ): TileRef | null {
     return DebugSpan.wrap("SpatialQuery.closestShoreByWater", () => {
       if (!owner.isPlayer()) return null;
 

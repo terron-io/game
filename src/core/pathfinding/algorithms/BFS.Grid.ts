@@ -109,6 +109,106 @@ export class BFSGrid {
     return null;
   }
 
+  /**
+   * terron 15.10 ПЕРФ: BFS внутри прямоугольника с поиском набора целей —
+   * специализация search() для предрасчёта водного графа (AbstractGraph),
+   * который на создании мира стоил ~80 % времени (на телефоне — до секунды).
+   * Результат тот же, что у search() с визитором «за прямоугольником —
+   * отбросить, кроме старта и целей»: такие тайлы там ставились в очередь и
+   * отбрасывались при выдаче, ничего не меняя; здесь их не ставим вовсе —
+   * порядок выдачи остальных и дистанции не меняются.
+   *
+   * `targetStamp[t] === targetGen` — тайл t цель; `onTarget(t, dist)` вернёт
+   * true, чтобы остановить поиск.
+   */
+  searchInRect(
+    width: number,
+    height: number,
+    start: number,
+    maxDistance: number,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+    isValidNode: (node: number) => boolean,
+    targetStamp: Uint32Array,
+    targetGen: number,
+    onTarget: (node: number, dist: number) => boolean,
+  ): void {
+    const stamp = this.nextStamp();
+    const lastRowStart = (height - 1) * width;
+    const visited = this.visitedStamp;
+    const queue = this.queue;
+    const distArr = this.dist;
+    let head = 0;
+    let tail = 0;
+    visited[start] = stamp;
+    distArr[start] = 0;
+    queue[tail++] = start;
+
+    while (head < tail) {
+      const node = queue[head++];
+      const dist = distArr[node];
+      if (targetStamp[node] === targetGen && onTarget(node, dist)) return;
+      const nextDist = dist + 1;
+      if (nextDist > maxDistance) continue;
+      const x = node % width;
+      const y = (node / width) | 0;
+      const xIn = x >= minX && x <= maxX;
+      const yIn = y >= minY && y <= maxY;
+      // Соседи в том же порядке, что в search(): север, юг, запад, восток.
+      // Сосед за прямоугольником (по любой оси) пропускается, если он не цель.
+      if (node >= width) {
+        const n = node - width;
+        if (
+          visited[n] !== stamp &&
+          ((xIn && y - 1 >= minY && y - 1 <= maxY) || targetStamp[n] === targetGen) &&
+          isValidNode(n)
+        ) {
+          visited[n] = stamp;
+          distArr[n] = nextDist;
+          queue[tail++] = n;
+        }
+      }
+      if (node < lastRowStart) {
+        const n = node + width;
+        if (
+          visited[n] !== stamp &&
+          ((xIn && y + 1 >= minY && y + 1 <= maxY) || targetStamp[n] === targetGen) &&
+          isValidNode(n)
+        ) {
+          visited[n] = stamp;
+          distArr[n] = nextDist;
+          queue[tail++] = n;
+        }
+      }
+      if (x !== 0) {
+        const n = node - 1;
+        if (
+          visited[n] !== stamp &&
+          ((yIn && x - 1 >= minX && x - 1 <= maxX) || targetStamp[n] === targetGen) &&
+          isValidNode(n)
+        ) {
+          visited[n] = stamp;
+          distArr[n] = nextDist;
+          queue[tail++] = n;
+        }
+      }
+      if (x !== width - 1) {
+        const n = node + 1;
+        if (
+          visited[n] !== stamp &&
+          ((yIn && x + 1 >= minX && x + 1 <= maxX) || targetStamp[n] === targetGen) &&
+          isValidNode(n)
+        ) {
+          visited[n] = stamp;
+          distArr[n] = nextDist;
+          queue[tail++] = n;
+        }
+      }
+    }
+  }
+
   private nextStamp(): number {
     const stamp = this.stamp++;
 

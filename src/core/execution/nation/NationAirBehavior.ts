@@ -9,6 +9,10 @@ import {
   Unit,
   UnitType,
 } from "../../game/Game";
+import {
+  airportLandsTroops,
+  airportLaunchesDrones,
+} from "../../game/AirportLevels";
 import { TileRef } from "../../game/GameMap";
 import { PseudoRandom } from "../../PseudoRandom";
 import { AirborneAssaultExecution } from "../AirborneAssaultExecution";
@@ -37,7 +41,8 @@ export class NationAirBehavior {
   // Воздушная высадка десанта в тыл врага с ближайшего аэропорта.
   maybeAirAssault(): void {
     if (this.game.config().isUnitDisabled(UnitType.AirborneAssault)) return;
-    const airports = this.activeAirports();
+    // terron 12.10: десант — только со 2-го уровня (AirportLevels).
+    const airports = this.player.units(UnitType.Airport).filter(airportLandsTroops);
     if (airports.length === 0) return;
     if (!this.random.chance(ASSAULT_ONE_IN)) return;
     if (this.player.gold() < this.cost(UnitType.AirborneAssault)) return;
@@ -70,7 +75,10 @@ export class NationAirBehavior {
   // Дрон-камикадзе (мини-ядерка) по вражескому сооружению с ближайшего аэропорта.
   maybeSendDrone(): void {
     if (this.game.config().isUnitDisabled(UnitType.SuicideDrone)) return;
-    const airports = this.activeAirports();
+    // terron 12.10: дроны — с 3-го уровня (у «Роя» с любого).
+    const airports = this.player
+      .units(UnitType.Airport)
+      .filter((a) => airportLaunchesDrones(a) && !a.isInCooldown());
     if (airports.length === 0) return;
     if (!this.random.chance(DRONE_ONE_IN)) return;
     if (this.player.gold() < this.cost(UnitType.SuicideDrone)) return;
@@ -93,12 +101,6 @@ export class NationAirBehavior {
     if (best === null) return;
 
     this.game.addExecution(new SuicideDroneExecution(this.player, best));
-  }
-
-  private activeAirports(): Unit[] {
-    return this.player
-      .units(UnitType.Airport)
-      .filter((a) => a.isActive() && !a.isUnderConstruction());
   }
 
   private cost(type: UnitType): Gold {

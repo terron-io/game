@@ -6,6 +6,7 @@
  * draws the colored breadcrumb behind moving units.
  */
 
+import { mapLayout, padMapData, uploadMapRows } from "../utils/MapLayout";
 import type { RenderSettings } from "../RenderSettings";
 import { getPaletteSize } from "../utils/ColorUtils";
 import { createMapQuad, createProgram, shaderSrc } from "../utils/GlUtils";
@@ -108,12 +109,12 @@ export class TrailPass {
       gl.TEXTURE_2D,
       0,
       gl.R8UI,
-      this.mapW,
-      this.mapH,
+      mapLayout().texW, // terron 14.10: раскладка карты (MapLayout.ts)
+      mapLayout().texH,
       0,
       gl.RED_INTEGER,
       gl.UNSIGNED_BYTE,
-      this.cpuTrailState,
+      padMapData(this.cpuTrailState),
     );
   }
 
@@ -134,6 +135,7 @@ export class TrailPass {
     trailState: Uint8Array,
     dirtyRowMin: number,
     dirtyRowMax: number,
+    dirtyRows?: Uint8Array | null,
   ): void {
     this.liveTrailRef = trailState;
     // Первая живая дельта = первый след на карте → разворачиваемся.
@@ -145,10 +147,25 @@ export class TrailPass {
       if (!isFullUploadPending) {
         this.dirtyRowMin = Math.min(this.dirtyRowMin, dirtyRowMin);
         this.dirtyRowMax = Math.max(this.dirtyRowMax, dirtyRowMax);
+        // terron 14.10 ПАМЯТЬ: копим строки (между кадрами может пройти
+        // несколько ходов). Дельта без карты строк — заливаем весь диапазон.
+        if (dirtyRows && dirtyRows.length === this.mapH) {
+          const pend = (this.pendRows ??= new Uint8Array(this.mapH));
+          for (let r = dirtyRowMin; r <= dirtyRowMax; r++) {
+            if (dirtyRows[r] === 1) pend[r] = 1;
+          }
+        } else {
+          this.pendRangeOnly = true;
+        }
       }
     }
     this.trailsDirty = true;
   }
+
+  /** terron 14.10: тронутые строки, ждущие заливки; null — ещё не было. */
+  private pendRows: Uint8Array | null = null;
+  /** Пришла дельта без карты строк — этот кадр льём весь диапазон. */
+  private pendRangeOnly = false;
 
   /** Троттлинг сна: реплей зовёт uploadFullState КАЖДЫЙ тик — сканить
    *  весь буфер на «есть ли след» каждый раз дорого (1-2мс на гиганте).
@@ -195,39 +212,57 @@ export class TrailPass {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.trailTex);
 
-    if (this.dirtyRowMax >= 0) {
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    const pend = this.pendRows;
+    if (this.dirtyRowMax >= 0 && pend !== null && !this.pendRangeOnly) {
+      // terron 14.10: только тронутые строки, участками подряд.
+      let runStart = -1;
+      const last = this.dirtyRowMax;
+      for (let r = this.dirtyRowMin; r <= last + 1; r++) {
+        if (r <= last && pend[r] === 1) {
+          if (runStart < 0) runStart = r;
+          pend[r] = 0;
+        } else if (runStart >= 0) {
+          uploadMapRows(
+            gl,
+            runStart,
+            r - 1,
+            gl.RED_INTEGER,
+            gl.UNSIGNED_BYTE,
+            src,
+          );
+          runStart = -1;
+        }
+      }
+    } else if (this.dirtyRowMax >= 0) {
       // Partial upload — only dirty rows
       const minRow = this.dirtyRowMin;
       const rowCount = this.dirtyRowMax - minRow + 1;
-      const offset = minRow * this.mapW;
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
-        0,
-        0,
+      uploadMapRows(
+        gl,
         minRow,
-        this.mapW,
-        rowCount,
+        minRow + rowCount - 1,
         gl.RED_INTEGER,
         gl.UNSIGNED_BYTE,
-        src.subarray(offset, offset + rowCount * this.mapW),
+        src,
       );
+      if (pend !== null) pend.fill(0, minRow, minRow + rowCount);
     } else {
       // Full upload (first tick, seek, replay, etc.)
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
+      uploadMapRows(
+        gl,
         0,
-        0,
-        0,
-        this.mapW,
-        this.mapH,
+        this.mapH - 1,
         gl.RED_INTEGER,
         gl.UNSIGNED_BYTE,
         src,
       );
     }
 
+    if (this.dirtyRowMax < 0 && pend !== null) pend.fill(0);
     this.dirtyRowMin = Infinity;
     this.dirtyRowMax = -1;
+    this.pendRangeOnly = false;
     this.trailsDirty = false;
   }
 

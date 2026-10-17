@@ -5,6 +5,7 @@
  * construction-order dependencies between passes.
  */
 
+import { mapLayout, padMapData } from "./MapLayout";
 import { createTexture2D } from "./GlUtils";
 
 export interface GPUResources {
@@ -28,9 +29,11 @@ export function createGPUResources(
   borderTex: WebGLTexture,
   terrainBytes: Uint8Array,
 ): GPUResources {
+  // terron 14.10: размер — по раскладке (на сложенной карте ≠ W×H, MapLayout.ts).
+  const lay = mapLayout();
   const tileTex = createTexture2D(gl, {
-    width: mapW,
-    height: mapH,
+    width: lay.texW,
+    height: lay.texH,
     internalFormat: gl.R16UI,
     format: gl.RED_INTEGER,
     type: gl.UNSIGNED_SHORT,
@@ -77,12 +80,12 @@ export function createGPUResources(
   });
 
   const terrainTex = createTexture2D(gl, {
-    width: mapW,
-    height: mapH,
+    width: lay.texW,
+    height: lay.texH,
     internalFormat: gl.R8UI,
     format: gl.RED_INTEGER,
     type: gl.UNSIGNED_BYTE,
-    data: terrainBytes,
+    data: padMapData(terrainBytes),
     filter: gl.NEAREST,
   });
 

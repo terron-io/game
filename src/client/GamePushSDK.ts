@@ -139,7 +139,12 @@ interface GPInstance {
     purchases?: { productId?: number; tag?: string; payload?: unknown }[];
     purchase?(q: { tag?: string; id?: number }): Promise<{
       product?: GPProduct;
-      purchase?: { _id?: string; id?: string | number; productId?: number; tag?: string };
+      purchase?: {
+        _id?: string;
+        id?: string | number;
+        productId?: number;
+        tag?: string;
+      };
     }>;
     consume?(q: { tag?: string; id?: number }): Promise<unknown>;
   };
@@ -244,6 +249,26 @@ declare global {
 
 // Локальная копия прогресса, зеркалимого в игрока площадки (см. loadProgress).
 const PROGRESS_KEY = "terron_gp_progress";
+
+/**
+ * terron 04.10: вызов SDK площадки с гашением АСИНХРОННОГО отказа. Методы
+ * GamePush (gameplayStart/Stop, реклама, gameStart) возвращают промис, а мы
+ * оборачивали их в синхронный try/catch — отказ («No ads», «Timeout 2000ms
+ * exceeded», «action cannot be performed in the background») уходил мимо и
+ * забивал телеметрию unhandled_rejection (~2000 сессий в неделю).
+ */
+function callSdk(label: string, fn: () => unknown): void {
+  try {
+    const r = fn();
+    if (r && typeof (r as Promise<unknown>).then === "function") {
+      (r as Promise<unknown>).then(undefined, (e: unknown) =>
+        console.warn(`[gp] ${label} rejected:`, e),
+      );
+    }
+  } catch (e) {
+    console.warn(`[gp] ${label} failed:`, e);
+  }
+}
 
 class GamePushSDKImpl {
   private gp: GPInstance | null = null;
@@ -366,12 +391,8 @@ class GamePushSDKImpl {
   gameStart(): void {
     if (this.gameStartSent) return;
     this.gameStartSent = true;
-    try {
-      this.gp?.gameStart?.();
-      console.log("[gp] gameStart() отправлен");
-    } catch (e) {
-      console.warn("[gp] gameStart failed:", e);
-    }
+    callSdk("gameStart", () => this.gp?.gameStart?.());
+    console.log("[gp] gameStart() отправлен");
   }
   private gameStartSent = false;
   private gameplayActive = false;
@@ -383,11 +404,7 @@ class GamePushSDKImpl {
     // площадке уже после закрытого раунда.
     if (this.gameplayActive) return;
     this.gameplayActive = true;
-    try {
-      this.gp?.gameplayStart?.();
-    } catch (e) {
-      console.warn("[gp] gameplayStart failed:", e);
-    }
+    callSdk("gameplayStart", () => this.gp?.gameplayStart?.());
     // Прогресс считаем В НАЧАЛЕ матча, а не только в конце. Причина: чек
     // «Progress should be saved» модерация ловит по РЕАЛЬНОМУ изменению полей
     // игрока. Пока счётчик стоит на 0 (партия не доиграна), sync уходит с тем же
@@ -399,11 +416,7 @@ class GamePushSDKImpl {
   gameplayStop(): void {
     if (!this.gameplayActive) return;
     this.gameplayActive = false;
-    try {
-      this.gp?.gameplayStop?.();
-    } catch (e) {
-      console.warn("[gp] gameplayStop failed:", e);
-    }
+    callSdk("gameplayStop", () => this.gp?.gameplayStop?.());
   }
 
   /** Язык площадки (ISO 639-1) — чек-лист требует брать ИЗ SDK, не из браузера.
@@ -757,11 +770,7 @@ class GamePushSDKImpl {
   showPreloaderAd(): void {
     if (this.preloaderShown) return;
     this.preloaderShown = true;
-    try {
-      this.gp?.ads?.showPreloader?.();
-    } catch (e) {
-      console.warn("[gp] showPreloader failed:", e);
-    }
+    callSdk("showPreloader", () => this.gp?.ads?.showPreloader?.());
   }
   private preloaderShown = false;
 
@@ -832,7 +841,8 @@ class GamePushSDKImpl {
       if (typeof p.id === "number" && p.tag) byId.set(p.id, p.tag);
     const out = new Set<string>();
     for (const it of list) {
-      const tag = it.tag || (it.productId != null ? byId.get(it.productId) : "") || "";
+      const tag =
+        it.tag || (it.productId != null ? byId.get(it.productId) : "") || "";
       if (/^pts_\d+$/i.test(tag)) out.add(tag.toLowerCase());
     }
     return [...out];
@@ -897,7 +907,7 @@ class GamePushSDKImpl {
       console.log("[gp] sticky: показываю", {
         available: ads.isStickyAvailable ?? "?",
       });
-      ads.showSticky();
+      callSdk("showSticky", () => ads.showSticky?.());
     } catch (e) {
       console.warn("[gp] showSticky failed:", e);
     }
@@ -915,18 +925,14 @@ class GamePushSDKImpl {
       console.log("[gp] fullscreen: показываю (возврат в меню)", {
         available: ads.isFullscreenAvailable ?? "?",
       });
-      ads.showFullscreen();
+      callSdk("showFullscreen", () => ads.showFullscreen?.());
     } catch (e) {
       console.warn("[gp] showFullscreen failed:", e);
     }
   }
 
   hideStickyAd(): void {
-    try {
-      this.gp?.ads?.closeSticky?.();
-    } catch (e) {
-      console.warn("[gp] closeSticky failed:", e);
-    }
+    callSdk("closeSticky", () => this.gp?.ads?.closeSticky?.());
   }
 
   /** Что из рекламы площадка ВООБЩЕ отдаёт. Без этого репорт «рекламы не вижу»
@@ -941,14 +947,16 @@ class GamePushSDKImpl {
       preloader: ads?.isPreloaderAvailable === true,
     };
     console.log("[gp] реклама площадки:", caps);
-    void import("./Health").then(({ reportHealth }) =>
-      reportHealth(
-        "gp_ads_caps",
-        `${this.gp?.platform?.type ?? "?"} ` +
-          `sticky=${+caps.sticky} fs=${+caps.fullscreen} ` +
-          `rw=${+caps.rewarded} pre=${+caps.preloader}`,
-      ),
-    ).catch(() => undefined);
+    void import("./Health")
+      .then(({ reportHealth }) =>
+        reportHealth(
+          "gp_ads_caps",
+          `${this.gp?.platform?.type ?? "?"} ` +
+            `sticky=${+caps.sticky} fs=${+caps.fullscreen} ` +
+            `rw=${+caps.rewarded} pre=${+caps.preloader}`,
+        ),
+      )
+      .catch(() => undefined);
   }
 
   private wirePlatformAds(): void {
@@ -1642,7 +1650,9 @@ class GamePushSDKImpl {
       try {
         const tg = (
           window as unknown as {
-            Telegram?: { WebApp?: { initDataUnsafe?: { user?: { id?: unknown } } } };
+            Telegram?: {
+              WebApp?: { initDataUnsafe?: { user?: { id?: unknown } } };
+            };
           }
         ).Telegram?.WebApp?.initDataUnsafe?.user?.id;
         if (tg != null && /^\d+$/.test(String(tg)))

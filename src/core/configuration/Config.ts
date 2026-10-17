@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AssetManifest } from "../AssetUrls";
 import {
+  CAST_UNLOCKED_BY,
   Difficulty,
   Game,
   GameMode,
@@ -25,12 +26,16 @@ import { assertNever, sigmoid, toInt, within } from "../Util";
 import {
   fortHqRangeMult,
   fortRangeMult,
-  TERRON_AIRPORT_DRONE_COOLDOWN_TICKS,
+  TERRON_AIRPORT_DRONE_LEVEL,
+  TERRON_SAM_RANGE_MAX,
+  samRangeForLevel,
+  airportDroneCooldownTicks,
   TERRON_BANNER_ATTACK_LOSS_MULT,
   TERRON_BLOCKADE_COST,
   TERRON_CAPITAL_GOLD_AMOUNT,
   TERRON_CAPITAL_GOLD_INTERVAL_TICKS,
   TERRON_CATASTROPHE_COST,
+  TERRON_CITY_TROOP_INCREASE,
   TERRON_FANATICISM_ATTACK_LOSS_MULT,
   TERRON_GREENS_FALLOUT_EASE,
   TERRON_INDUSTRIAL_COST,
@@ -44,6 +49,7 @@ import {
   TERRON_PACT_COST,
   TERRON_PEACEFUL_SKY_SAM_DISCOUNT,
   TERRON_PIRACY_SHIP_COST,
+  TERRON_PORT_GOLD_MULT,
   TERRON_PRIDE_COST,
   TERRON_RAILGUN_FACTORY_DISCOUNT,
   TERRON_RAILGUN_SHOT_COST,
@@ -56,24 +62,34 @@ import {
   TERRON_SATSTRIKE_COST,
   TERRON_SPAWN_PHASE_TURNS,
   TERRON_SPLIT_BASE_GOLD,
+  TERRON_JETDRONE_BLAST_MULT,
+  TERRON_JETDRONE_COST,
+  TERRON_JETDRONES_DRONE_PRICE_CAP,
+  TERRON_LENDLEASE_DISCOUNT_PCT,
+  TERRON_RECRUITMENT_COST,
+  TERRON_TEXTBOOKS_BONUS_PCT,
+  TERRON_TEXTBOOKS_COST,
+  TERRON_SPY_COST,
+  TERRON_SWARM_DRONE_COST,
   TERRON_TANK_ATTACK_MULT,
   TERRON_TERRA_NUKE_COST,
   TERRON_TERRA_NUKE_INNER,
   TERRON_TERRA_NUKE_OUTER,
+  TERRON_TERRITORY_TROOP_EXPONENT,
   TERRON_TERROR_COST,
   TERRON_TRAIN_CARS_BASE,
   TERRON_TRAIN_CARS_PER_LEVEL,
+  TERRON_TRAIN_GOLD_MULT,
   TERRON_TRAIN_GOLD_PER_CAR,
   TERRON_TRAIN_GOLD_PER_CAR_TILE,
   TERRON_TRAIN_INTERVAL_TICKS,
   TERRON_TRAIN_PAID_TILES_MAX,
   TERRON_TRAIN_REL_MULT,
-  TERRON_TRAIN_GOLD_MULT,
   TERRON_TRAIN_STOP_DECAY,
-  TERRON_PORT_GOLD_MULT,
   TERRON_TRAINS_BLAST_MULT,
   TERRON_TRAINS_COST,
   TERRON_TREASURE_BUILD_TICKS,
+  TERRON_TRIBE_TERRITORY_TROOP_EXPONENT,
   TERRON_TRUCE_COST,
   TERRON_ULT_BUILDING_BUILD_TICKS,
   TERRON_ULT_BUILDING_COST,
@@ -140,6 +156,28 @@ export const JwksSchema = z.object({
 /** SAM launcher construction duration in ticks (non-instant-build). */
 export const SAM_CONSTRUCTION_TICKS = 30 * 10;
 
+export interface AttackLogicResult {
+  attackerTroopLoss: number;
+  defenderTroopLoss: number;
+  tilesPerTickUsed: number;
+}
+
+// terron 15.10 ПАМЯТЬ: результат attackLogic — в приёмник, если он дан.
+function fillAttackLogic(
+  out: AttackLogicResult | undefined,
+  attackerTroopLoss: number,
+  defenderTroopLoss: number,
+  tilesPerTickUsed: number,
+): AttackLogicResult {
+  if (out === undefined) {
+    return { attackerTroopLoss, defenderTroopLoss, tilesPerTickUsed };
+  }
+  out.attackerTroopLoss = attackerTroopLoss;
+  out.defenderTroopLoss = defenderTroopLoss;
+  out.tilesPerTickUsed = tilesPerTickUsed;
+  return out;
+}
+
 export class Config {
   private unitInfoCache = new Map<UnitType, UnitInfo>();
   constructor(
@@ -185,7 +223,8 @@ export class Config {
   }
 
   cityTroopIncrease(): number {
-    return 250_000;
+    // terron 01.10: 250K → 500K (TerronTuning §ПОТОЛОК НАСЕЛЕНИЯ).
+    return TERRON_CITY_TROOP_INCREASE;
   }
 
   falloutDefenseModifier(falloutRatio: number): number {
@@ -204,8 +243,9 @@ export class Config {
   }
   // terron: авиация — кулдаун запуска дрона С аэропорта (аналог SiloCooldown, но
   // для аэропортов/дронов). new-units — airport.md, TerronTuning.
-  AirportDroneCooldown(): number {
-    return TERRON_AIRPORT_DRONE_COOLDOWN_TICKS;
+  // terron 12.10: зависит от уровня аэропорта (выше 3-го — быстрее, с полом).
+  AirportDroneCooldown(level: number = TERRON_AIRPORT_DRONE_LEVEL): number {
+    return airportDroneCooldownTicks(level);
   }
 
   // terron: СТОЛИЦЫ — доход столицы: выплата CapitalGoldAmount() раз в
@@ -241,9 +281,14 @@ export class Config {
   }
 
   // terron: DEV — расширенный эконом-лог (ROI порт/фабрика/аэропорт в консоль каждые 60с).
-  // Собираем данные для баланса. ⚠️ ВЫКЛЮЧИТЬ перед продом (лишний console-спам). Спека: airport.md
+  // Собираем данные для баланса. Спека: airport.md
+  // terron 15.10 телефоны: ВЫКЛЮЧЕН. Был включён везде, включая прод: воркер слал
+  // объект econGold в апдейте каждого игрока на каждый доход, а клиент раз в 5 с
+  // перебирал юниты и переписывал в localStorage снимки на 160 записей. Читать
+  // их было некому — страница /balance переехала в даш (другой домен, другой
+  // localStorage). Включать только для замеров баланса.
   extendedEconomyLog(): boolean {
-    return true;
+    return false;
   }
 
   defensePostDefenseBonus(): number {
@@ -633,13 +678,17 @@ export class Config {
       // terron: авиация — аэропорт. Стоимость ×2 от порта. Спека: airport.md
       case UnitType.Airport:
         info = {
-          // terron: авиация — базовая цена аэропорта 750k (решение владельца), потолок 2M.
+          // terron: авиация — базовая цена аэропорта 500k (решение владельца 16.10,
+          // было 750k: дроны 3-го уровня выходили дороже шести домов), потолок 2M.
+          // Лестница: 500k → 1M → 2M → 2M…
           cost: this.costWrapper(
             (numUnits: number) =>
-              Math.min(2_000_000, Math.pow(2, numUnits) * 750_000),
+              Math.min(2_000_000, Math.pow(2, numUnits) * 500_000),
             UnitType.Airport,
           ),
           constructionDuration: this.instantBuild() ? 0 : 5 * 10,
+          // terron 12.10: уровни открывают десант (2) и дроны (3). TerronTuning.
+          upgradable: true,
         };
         break;
       // terron: ультимейты — Мин правды. МОЖНО ДВА (2-е разблокируется после
@@ -734,6 +783,49 @@ export class Config {
       case UnitType.Pact:
         info = {
           cost: this.costWrapper(() => TERRON_PACT_COST, UnitType.Pact),
+        };
+        break;
+      // terron 07.10: «Шпион» — каст Промышленного шпионажа: 5M. SPY.md
+      // terron 07.10: «Учебники истории» — каст Реваншизма v2.
+      case UnitType.HistoryTextbooks:
+        info = {
+          cost: this.costWrapper(
+            () => TERRON_TEXTBOOKS_COST,
+            UnitType.HistoryTextbooks,
+          ),
+        };
+        break;
+      // terron 07.10: «Перевербовка» — каст Реваншизма, статичные 5M.
+      case UnitType.Recruitment:
+        info = {
+          cost: this.costWrapper(
+            () => TERRON_RECRUITMENT_COST,
+            UnitType.Recruitment,
+          ),
+        };
+        break;
+      // terron 07.10: РЕАКТИВНЫЙ ДРОН — каст Реактивных дронов. JETDRONE.md
+      case UnitType.JetDrone:
+        info = {
+          cost: this.costWrapper(
+            () => TERRON_JETDRONE_COST,
+            UnitType.JetDrone,
+          ),
+        };
+        break;
+      // terron 07.10: РОЙ — цена ОДНОГО дрона налёта; исполнитель списывает
+      // N × цену сразу (N — со слайдера). new-units/SWARM.md
+      case UnitType.SwarmStrike:
+        info = {
+          cost: this.costWrapper(
+            () => TERRON_SWARM_DRONE_COST,
+            UnitType.SwarmStrike,
+          ),
+        };
+        break;
+      case UnitType.Spy:
+        info = {
+          cost: this.costWrapper(() => TERRON_SPY_COST, UnitType.Spy),
         };
         break;
       // terron: «Выстрел Доры» — 100K фикс. Дёшево намеренно: ограничитель
@@ -861,6 +953,66 @@ export class Config {
         throw new Error(`unitInfo: no entry for unit type ${type}`);
     }
 
+    // terron 07.10: ПРОМЫШЛЕННЫЙ ШПИОНАЖ — каст за счёт украденного заряда
+    // бесплатен. Одна обёртка на все касты ульт, чтобы новый каст не забыли.
+    if (CAST_UNLOCKED_BY[type] !== undefined) {
+      const paid = info.cost;
+      info = {
+        ...info,
+        // terron 07.10 (решение владельца): бесплатно — только в пределах
+        // цены «Шпиона». Дороже (МИРВ от 20M) — платишь разницу, иначе кража
+        // за 5M давала бесплатный МИРВ.
+        cost: (game: Game, player: Player) => {
+          const full = paid(game, player);
+          if (
+            typeof player.castViaStolen !== "function" ||
+            !player.castViaStolen(type) ||
+            // terron 07.10: поставка Ленд-лиза не бесплатна — у неё только
+            // общая скидка 20 % (ниже), «до цены Шпиона» — это про кражу.
+            player.stolenSource() === UnitType.LendLease
+          ) {
+            return full;
+          }
+          const spy = BigInt(TERRON_SPY_COST);
+          return full > spy ? full - spy : 0n;
+        },
+      };
+    }
+    // terron 07.10: РЕАКТИВНЫЕ ДРОНЫ — пассив штаба: дроны (обычные и рой) не
+    // дороже 500K. Сам реактивный дрон — каст ульты, под потолок не попадает.
+    if (type === UnitType.SuicideDrone || type === UnitType.SwarmStrike) {
+      const raw = info.cost;
+      info = {
+        ...info,
+        cost: (game: Game, player: Player) => {
+          const full = raw(game, player);
+          const cap = BigInt(TERRON_JETDRONES_DRONE_PRICE_CAP);
+          return full > cap && player.hasUltimate(UnitType.JetDrones)
+            ? cap
+            : full;
+        },
+      };
+    }
+    // terron 07.10: ЛЕНД-ЛИЗ — всё на 20 % дешевле (здания, апгрейды, юниты и
+    // касты), пока штаб стоит и игрок не «Изгой». Одна обёртка на все типы —
+    // новый юнит скидку не пропустит. Сам штаб ценой не меняется (до постройки
+    // пассива нет). new-units/LENDLEASE.md
+    if (type !== UnitType.LendLease) {
+      const before = info.cost;
+      info = {
+        ...info,
+        cost: (game: Game, player: Player) => {
+          const full = before(game, player);
+          if (
+            typeof player.lendLeaseActive !== "function" ||
+            !player.lendLeaseActive()
+          ) {
+            return full;
+          }
+          return (full * BigInt(100 - TERRON_LENDLEASE_DISCOUNT_PCT)) / 100n;
+        },
+      };
+    }
     this.unitInfoCache.set(type, info);
     return info;
   }
@@ -897,6 +1049,9 @@ export class Config {
   }
 
   public conquerGoldAmount(captured: Player): Gold {
+    // terron 07.10: должник (рассрочка Ленд-лиза) в минусе — забирать нечего,
+    // а долги победителю не переходят.
+    if (captured.gold() <= 0n) return 0n;
     if (
       captured.type() === PlayerType.Bot ||
       captured.type() === PlayerType.Nation
@@ -1076,11 +1231,11 @@ export class Config {
     attacker: Player,
     defender: Player | TerraNullius,
     tileToConquer: TileRef,
-  ): {
-    attackerTroopLoss: number;
-    defenderTroopLoss: number;
-    tilesPerTickUsed: number;
-  } {
+    // terron 15.10 ПАМЯТЬ: необязательный приёмник результата. AttackExecution
+    // зовёт это на КАЖДЫЙ захваченный тайл, а новый объект с тремя дробными
+    // числами = четыре выделения памяти на тайл. С приёмником — ноль.
+    out?: AttackLogicResult,
+  ): AttackLogicResult {
     let mag;
     let speed;
     const type = gm.terrainType(tileToConquer);
@@ -1131,16 +1286,13 @@ export class Config {
       // защитника, так что при нуле результат тот же.
       if (!defended && defender.unitCount(UnitType.DefensePost) > 0) {
         const range = base * (fort ? fortRangeMult(level) : 1);
-        for (const dp of gm.nearbyUnits(
+        // terron 15.10 ПАМЯТЬ: «есть ли свой бункер рядом» — без массива пар.
+        defended = gm.hasUnitNearby(
           tileToConquer,
           range,
           UnitType.DefensePost,
-        )) {
-          if (dp.unit.owner() === defender) {
-            defended = true;
-            break;
-          }
-        }
+          defender.id(),
+        );
       }
       if (defended) {
         // terron (решение владельца 14.07): доп. бонус защиты Укреплений ОТКЛЮЧЁН
@@ -1194,6 +1346,14 @@ export class Config {
       attacker.wasAttackedFirstBy(defender)
     ) {
       mag *= TERRON_REVANCHISM_REVENGE_MULT;
+    } else if (
+      // terron 07.10: «Учебники истории» — давний враг: +20 % (не вместе с местью).
+      attacker.isPlayer() &&
+      defender.isPlayer() &&
+      attacker.hasUltimate(UnitType.Revanchism) &&
+      attacker.isHistoricEnemy(defender)
+    ) {
+      mag *= 100 / (100 + TERRON_TEXTBOOKS_BONUS_PCT);
     }
 
     if (gm.hasFallout(tileToConquer)) {
@@ -1265,27 +1425,23 @@ export class Config {
       const attackerTroopLoss =
         0.6 * currentAttackerLoss + 0.4 * altAttackerLoss;
 
-      return {
+      return fillAttackLogic(
+        out,
         attackerTroopLoss,
         defenderTroopLoss,
-        tilesPerTickUsed:
-          within(defender.troops() / (5 * attackTroops), 0.2, 1.5) *
+        within(defender.troops() / (5 * attackTroops), 0.2, 1.5) *
           speed *
           largeDefenderSpeedDebuff *
           largeAttackerSpeedBonus *
           (defender.isTraitor() ? this.traitorSpeedDebuff() : 1),
-      };
+      );
     } else {
-      return {
-        attackerTroopLoss:
-          attacker.type() === PlayerType.Bot ? mag / 10 : mag / 5,
-        defenderTroopLoss: 0,
-        tilesPerTickUsed: within(
-          (2000 * Math.max(10, speed)) / attackTroops,
-          5,
-          100,
-        ),
-      };
+      return fillAttackLogic(
+        out,
+        attacker.type() === PlayerType.Bot ? mag / 10 : mag / 5,
+        0,
+        within((2000 * Math.max(10, speed)) / attackTroops, 5, 100),
+      );
     }
   }
 
@@ -1365,15 +1521,12 @@ export class Config {
    * new-units/GREEN.md
    */
   populationBuildingLevels(player: Player | PlayerView): number {
-    const sumLevels = (t: UnitType) =>
-      player
-        .units(t)
-        .filter((u) => !u.isUnderConstruction())
-        .map((u) => u.level())
-        .reduce((a, b) => a + b, 0);
-    let levels = sumLevels(UnitType.City);
+    // terron 14.10 ПАМЯТЬ: один цикл вместо filter/map/reduce (три массива на
+    // вызов, а зовётся из troopIncreaseRate каждого игрока каждый ход).
+    // terron 15.10: и без копии списка юнитов (builtUnitLevels).
+    let levels = player.builtUnitLevels(UnitType.City);
     if (player.hasUltimate(UnitType.Greens)) {
-      levels += sumLevels(UnitType.MissileSilo);
+      levels += player.builtUnitLevels(UnitType.MissileSilo);
     }
     return levels;
   }
@@ -1382,7 +1535,16 @@ export class Config {
     const maxTroops =
       player.type() === PlayerType.Human && this.hasInfiniteTroopsFor(player)
         ? 1_000_000_000
-        : 2 * (Math.pow(player.numTilesOwned(), 0.6) * 1000 + 50000) +
+        : 2 *
+            (Math.pow(
+              player.numTilesOwned(),
+              // terron 01.10: земля слабее у людей и наций, племена — как было.
+              player.type() === PlayerType.Bot
+                ? TERRON_TRIBE_TERRITORY_TROOP_EXPONENT
+                : TERRON_TERRITORY_TROOP_EXPONENT,
+            ) *
+              1000 +
+              50000) +
           this.populationBuildingLevels(player) * this.cityTroopIncrease();
 
     if (player.type() === PlayerType.Bot) {
@@ -1463,6 +1625,12 @@ export class Config {
       // terron: авиация — дрон-камикадзе: радиус ⅓ атомной (inner 4 / outer 10).
       case UnitType.SuicideDrone:
         return { inner: 4, outer: 10 };
+      // terron 07.10: РЕАКТИВНЫЙ ДРОН — взрыв вдвое больше обычного дрона.
+      case UnitType.JetDrone:
+        return {
+          inner: 4 * TERRON_JETDRONE_BLAST_MULT,
+          outer: 10 * TERRON_JETDRONE_BLAST_MULT,
+        };
       // terron 23.08 (решение владельца): СОСТАВ СМЕРТИ везёт ядерку с ВДВОЕ
       // большим радиусом, чем базовая атомная. Считаем от неё же, чтобы связь
       // «×2 от базовой» не разъехалась при правке ядерок. TRAINS.md
@@ -1504,17 +1672,17 @@ export class Config {
     return 150;
   }
 
+  // terron 12.10: радиус ПВО на тир выше апстрима — samRangeForLevel (TerronTuning).
   defaultSamRange(): number {
-    return 70;
+    return Math.round(samRangeForLevel(1));
   }
 
   samRange(level: number): number {
-    // rational growth function (level 1 = 70, level 5 just above hydro range, asymptotically approaches 150)
-    return this.maxSamRange() - 480 / (level + 5);
+    return samRangeForLevel(level);
   }
 
   maxSamRange(): number {
-    return 150;
+    return TERRON_SAM_RANGE_MAX;
   }
 
   defaultSamMissileSpeed(): number {

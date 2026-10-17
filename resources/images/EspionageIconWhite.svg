@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- terron 07.10: Промышленный шпионаж — шестерня под лупой (как колонка 38 icon-atlas) -->
+  <line x1="39" y1="39" x2="57" y2="57" stroke="#fff" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="26" cy="26" r="16.5" fill="none" stroke="#fff" stroke-width="5"/>
+  <g fill="#fff">
+    <polygon points="32.5,28.2 37.5,28.2 37.5,23.8 32.5,23.8"/>
+    <polygon points="29.0,32.2 32.6,35.7 35.7,32.6 32.2,29.0"/>
+    <polygon points="23.8,32.5 23.8,37.5 28.2,37.5 28.2,32.5"/>
+    <polygon points="19.8,29.0 16.3,32.6 19.4,35.7 23.0,32.2"/>
+    <polygon points="19.5,23.8 14.5,23.8 14.5,28.2 19.5,28.2"/>
+    <polygon points="23.0,19.8 19.4,16.3 16.3,19.4 19.8,23.0"/>
+    <polygon points="28.2,19.5 28.2,14.5 23.8,14.5 23.8,19.5"/>
+    <polygon points="32.2,23.0 35.7,19.4 32.6,16.3 29.0,19.8"/>
+  </g>
+  <path fill="#fff" fill-rule="evenodd" d="M26 17.5a8.5 8.5 0 1 0 0.001 0z M26 22.5a3.5 3.5 0 1 1 -0.001 0z"/>
+</svg>

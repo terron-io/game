@@ -1,4 +1,3 @@
-import "../EqualAreaMaps";
 import {
   LitElement,
   SVGTemplateResult,
@@ -21,6 +20,7 @@ import {
   UnitType,
 } from "../../core/game/Game";
 import { TeamCountConfig } from "../../core/Schemas";
+import "../EqualAreaMaps";
 import { unitMeta } from "../UnitCatalog";
 import { translateText } from "../Utils";
 import "./Difficulties";
@@ -367,7 +367,7 @@ export class GameConfigSettings extends LitElement {
   };
 
   private handleUnitToggle = (unit: UnitType, checked: boolean) => {
-    this.emit("unit-toggle-changed", { unit, checked });
+    this.emit("unit-toggle-changed", { units: [unit], checked });
   };
 
   private renderOptionToggle(toggle: ToggleOptionConfig): TemplateResult {
@@ -442,14 +442,18 @@ export class GameConfigSettings extends LitElement {
     return !NON_MIRV_ULTS.every((t) => disabledUnits.includes(t));
   }
 
+  // terron 04.10: ОДНО событие на весь мастер-переключатель. Раньше событие
+  // уходило на каждую ульту (21 за клик), и лобби на каждое слало конфиг на
+  // сервер — датчик config_update_storm ловил это 369 сессиями в неделю.
   private handleUltimatesMaster(disabledUnits: UnitType[]): void {
     const on = this.ultimatesMasterOn(disabledUnits);
-    for (const t of NON_MIRV_ULTS) {
-      const disabled = disabledUnits.includes(t);
-      // ON→OFF: выключаем все не-МИРВ; OFF→ON: включаем все не-МИРВ.
-      if (on && !disabled) this.handleUnitToggle(t, true);
-      if (!on && disabled) this.handleUnitToggle(t, false);
-    }
+    // ON→OFF: выключаем все не-МИРВ; OFF→ON: включаем все не-МИРВ.
+    // checked=true в событии значит «был включён, выключить» (как у карточки).
+    const units = NON_MIRV_ULTS.filter((t) =>
+      on ? !disabledUnits.includes(t) : disabledUnits.includes(t),
+    );
+    if (units.length > 0)
+      this.emit("unit-toggle-changed", { units, checked: on });
   }
 
   private renderUltimatesBlock(disabledUnits: UnitType[]): TemplateResult {

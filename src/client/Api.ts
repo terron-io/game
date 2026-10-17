@@ -341,10 +341,19 @@ export async function getWalletStatus(): Promise<{
  * выходе). Зовём один раз за загрузку у залогиненного игрока; вернёт нули,
  * если забирать нечего. См. platform-api /me/rewards/claim.
  */
+export interface ClaimResult {
+  lts: number;
+  pts: number;
+  /** terron 08.10: сколько матчей гостя переехало в аккаунт. */
+  adopted: number;
+  /** id ачивок, открытых перенесёнными матчами. */
+  unlocked: string[];
+}
+
 export async function claimPendingRewards(
   anonIds: string[],
-): Promise<{ lts: number; pts: number }> {
-  const empty = { lts: 0, pts: 0 };
+): Promise<ClaimResult> {
+  const empty: ClaimResult = { lts: 0, pts: 0, adopted: 0, unlocked: [] };
   if (anonIds.length === 0) return empty;
   try {
     const r = await fetch(getApiBase() + "/me/rewards/claim", {
@@ -353,15 +362,45 @@ export async function claimPendingRewards(
         Authorization: await getAuthHeader(),
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ anonIds }),
+      // terron 08.10: adopt — заодно перенести в аккаунт матчи, сыгранные в
+      // этом браузере гостем (сервер без флага их не трогает).
+      body: JSON.stringify({ anonIds, adopt: true }),
     });
     if (!r.ok) return empty;
-    return (
-      ((await r.json()) as { claimed?: { lts: number; pts: number } })
-        .claimed ?? empty
-    );
+    const j = (await r.json()) as {
+      claimed?: { lts: number; pts: number };
+      adopted?: number;
+      unlocked?: string[];
+    };
+    return {
+      ...(j.claimed ?? { lts: 0, pts: 0 }),
+      adopted: j.adopted ?? 0,
+      unlocked: Array.isArray(j.unlocked) ? j.unlocked : [],
+    };
   } catch {
     return empty;
+  }
+}
+
+/**
+ * terron 08.10: сколько гость наиграл в этом браузере (матчи ещё ничьи —
+ * переедут в аккаунт при входе). Ошибка → null: подсказку просто не рисуем.
+ */
+export async function getGuestProgress(
+  anonIds: string[],
+): Promise<{ games: number; wins: number } | null> {
+  if (anonIds.length === 0) return null;
+  try {
+    const r = await fetch(getApiBase() + "/guest/progress", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ anonIds }),
+    });
+    if (!r.ok) return null;
+    const j = (await r.json()) as { games?: number; wins?: number };
+    return { games: Number(j.games) || 0, wins: Number(j.wins) || 0 };
+  } catch {
+    return null;
   }
 }
 
@@ -402,6 +441,17 @@ export interface PtsPack {
    * этому числу — серверный `primeLabel` только по-русски, а витрина двуязычна.
    */
   primeDays?: number;
+  /** terron 06.10: справочная цена Xsolla в $ (их окно покажет валюту игрока). */
+  priceUsd?: number;
+  /** terron 07.10: ровно та цена, что уйдёт в счёт Xsolla этому игроку
+   *  (мир — USD, РФ-фолбэк — RUB +10%). Считает сервер. */
+  xsollaPrice?: { currency: string; amount: number };
+}
+
+/** terron 06.10: способ оплаты. pally — карта РФ/СБП, xsolla — зарубежная карта. */
+export interface PayMethod {
+  id: string;
+  title: string;
 }
 
 export interface PayPacks {
@@ -411,7 +461,27 @@ export interface PayPacks {
   packs: PtsPack[];
   /** terron 12.09: чем платить в этом хосте: своя платёжка, площадка (GamePush,
    *  рубильник на сервере включён) или ничем. Старые ответы поля не имеют. */
-  provider?: "own" | "gamepush" | null;
+  provider?: "own" | "gamepush" | "googleplay" | "appstore" | null;
+  /** terron 07.10: метка аккаунта для окна оплаты Google Play (только апка). */
+  playAccountTag?: string | null;
+  /** terron 14.10: метка аккаунта (UUID) для покупки App Store (только iOS-апка). */
+  appStoreAccountToken?: string | null;
+  /**
+   * terron 06.10: способы оплаты на сайте в порядке показа, первый — по
+   * умолчанию. Порядок и состав решает сервер по региону (РФ → только Pally,
+   * мир → Xsolla, потом Pally) и рубильнику Xsolla («только дев»).
+   */
+  providers?: PayMethod[];
+  region?: "ru" | "world";
+}
+
+/** Часовой пояс устройства: VPN меняет IP, а пояс нет (политика региона оплаты). */
+function deviceTz(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -484,7 +554,9 @@ export async function claimPlatformPurchase(
 
 export async function getPayPacks(): Promise<PayPacks | null> {
   try {
-    const r = await fetch(getApiBase() + "/pay/packs", {
+    const tz = deviceTz();
+    const q = tz ? `?tz=${encodeURIComponent(tz)}` : "";
+    const r = await fetch(getApiBase() + "/pay/packs" + q, {
       // terron 26.08: ХОСТ ЕДЕТ НА СЕРВЕР. Без этих двух заголовков сервер не
       // может отличить сайт от каталога площадки и от нашей апки: у fetch
       // `Sec-Fetch-Dest` ВСЕГДА `empty`, во фрейме он тоже `empty`. См.
@@ -501,8 +573,14 @@ export async function getPayPacks(): Promise<PayPacks | null> {
   }
 }
 
-/** Заказ → ссылка на оплату. null = не вышло (не залогинен, оплата выключена). */
-export async function createPayment(sku: string): Promise<string | null> {
+/** Заказ → ссылка на оплату или причина отказа (код ошибки сервера;
+ *  «network» — запрос не дошёл). terron 10.10: раньше любая причина была null,
+ *  и гость на кнопке пакета читал «Не удалось создать заказ» вместо «войди». */
+export type PaymentResult = { url: string } | { error: string };
+export async function createPayment(
+  sku: string,
+  provider?: string,
+): Promise<PaymentResult> {
   try {
     const r = await fetch(getApiBase() + "/pay/create", {
       method: "POST",
@@ -522,13 +600,18 @@ export async function createPayment(sku: string): Promise<string | null> {
       // ⚠️ Именно getDeviceID(), а НЕ getPersistentID(): платит всегда
       // залогиненный, и второй отдал бы account-uuid — ключ, которого у строки
       // воронки с 09.09 нет вовсе (см. Auth.getDeviceID). Мост бы молча умер.
-      body: JSON.stringify({ sku, vid: getDeviceID() }),
+      // terron 06.10: способ оплаты и пояс — сервер сверит выбор со своим
+      // списком для этого региона (подставить «xsolla» из РФ не выйдет).
+      body: JSON.stringify({ sku, vid: getDeviceID(), provider, tz: deviceTz() }),
     });
-    if (!r.ok) return null;
+    if (!r.ok) {
+      const e = (await r.json().catch(() => null)) as { error?: string } | null;
+      return { error: e?.error ?? (r.status === 401 ? "unauthorized" : `http_${r.status}`) };
+    }
     const d = (await r.json()) as { payUrl?: string };
-    return d.payUrl ?? null;
+    return d.payUrl ? { url: d.payUrl } : { error: "no_url" };
   } catch {
-    return null;
+    return { error: "network" };
   }
 }
 
@@ -1158,6 +1241,8 @@ export interface MatchReward {
   dailyLtsCap?: number;
   dailyPts?: number;
   dailyPtsCap?: number;
+  // terron 14.10: сколько реально пришло за золотой/алмазный (0 — ещё нет).
+  eventPts?: number;
 }
 
 export async function getMatchReward(
@@ -2024,5 +2109,92 @@ export async function buyUlt(
     return { ok: true, balanceAfter: j.balanceAfter ?? 0 };
   } catch (e) {
     return { ok: false, error: String(e) };
+  }
+}
+
+/**
+ * terron 12.10: удаление аккаунта (сервер — platform-api/src/accountDeletion.ts).
+ * Почтовый аккаунт: заявка → письмо со ссылкой подтверждения → 30 дней срока.
+ * Аккаунт с площадки (почты нет): подтверждение фразой здесь же → срок сразу.
+ * Отменить можно до последнего дня — кнопкой в настройках или ссылкой из письма.
+ */
+export type DeletionReason =
+  | "not_playing"
+  | "privacy"
+  | "too_much_time"
+  | "bad_experience"
+  | "new_account"
+  | "other";
+
+export interface DeletionState {
+  hasEmail: boolean;
+  emailMasked: string | null;
+  graceDays: number;
+  /** Сколько часов после подтверждения вход НЕ отменяет удаление. */
+  activityGraceHours?: number;
+  /** Удаление недавно отменено входом в аккаунт (ISO) — показать один раз. */
+  activityCancelledAt?: string | null;
+  active: {
+    status: "pending" | "scheduled";
+    channel: string;
+    requestedAt: string;
+    confirmedAt?: string | null;
+    scheduledFor: string | null;
+  } | null;
+}
+
+export async function getDeletionState(): Promise<DeletionState | null> {
+  try {
+    const r = await fetch(getApiBase() + "/me/deletion", {
+      headers: { Authorization: await getAuthHeader() },
+    });
+    return r.ok ? ((await r.json()) as DeletionState) : null;
+  } catch {
+    return null;
+  }
+}
+
+export type DeletionRequestResult =
+  | {
+      ok: true;
+      status: "pending" | "scheduled";
+      scheduledFor: string | null;
+      emailMasked: string | null;
+    }
+  | { ok: false; reason: string };
+
+export async function requestAccountDeletion(body: {
+  reason: DeletionReason;
+  reasonText: string;
+  confirmPhrase?: string;
+}): Promise<DeletionRequestResult> {
+  try {
+    const r = await fetch(getApiBase() + "/me/deletion", {
+      method: "POST",
+      headers: {
+        Authorization: await getAuthHeader(),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+    if (r.status === 429) return { ok: false, reason: "rate_limited" };
+    const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!r.ok) return { ok: false, reason: String(j.error ?? r.status) };
+    return j as unknown as DeletionRequestResult;
+  } catch {
+    return { ok: false, reason: "network" };
+  }
+}
+
+export async function cancelAccountDeletion(): Promise<boolean> {
+  try {
+    const r = await fetch(getApiBase() + "/me/deletion/cancel", {
+      method: "POST",
+      headers: { Authorization: await getAuthHeader() },
+    });
+    if (!r.ok) return false;
+    return ((await r.json()) as { ok?: boolean }).ok === true;
+  } catch {
+    return false;
   }
 }

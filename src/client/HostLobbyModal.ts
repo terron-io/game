@@ -1656,13 +1656,20 @@ export class HostLobbyModal extends BaseModal {
   };
 
   private handleConfigUnitToggleChanged = (e: Event) => {
-    const customEvent = e as CustomEvent<{ unit: UnitType; checked: boolean }>;
-    const { unit, checked } = customEvent.detail;
-    this.disabledUnits = getUpdatedDisabledUnits(
-      this.disabledUnits,
-      unit,
-      checked,
-    );
+    // terron 04.10: событие несёт СПИСОК ульт (мастер-переключатель шлёт все
+    // разом, одна отправка конфига вместо 21).
+    const customEvent = e as CustomEvent<{
+      units: UnitType[];
+      checked: boolean;
+    }>;
+    const { units, checked } = customEvent.detail;
+    for (const unit of units) {
+      this.disabledUnits = getUpdatedDisabledUnits(
+        this.disabledUnits,
+        unit,
+        checked,
+      );
+    }
     this.putGameConfig();
   };
 

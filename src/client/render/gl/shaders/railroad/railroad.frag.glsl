@@ -91,8 +91,8 @@ void main() {
   if (tc.x < 0 || tc.y < 0 || tc.x >= int(uMapSize.x) || tc.y >= int(uMapSize.y))
     discard;
 
-  uint railType = texelFetch(uRailroadTex, tc, 0).r;
-  uint ghostRailType = texelFetch(uGhostRailTex, tc, 0).r;
+  uint railType = texelFetch(uRailroadTex, mapTx(tc), 0).r;
+  uint ghostRailType = texelFetch(uGhostRailTex, mapTx(tc), 0).r;
   vec2 f = fract(vWorldPos);
 
   // Compute coverage for real and ghost rails
@@ -116,9 +116,9 @@ void main() {
       ivec2 ntc = tc + ivec2(dx, dy);
       if (ntc.x < 0 || ntc.y < 0 || ntc.x >= int(uMapSize.x) || ntc.y >= int(uMapSize.y))
         continue;
-      uint nRail = texelFetch(uRailroadTex, ntc, 0).r;
+      uint nRail = texelFetch(uRailroadTex, mapTx(ntc), 0).r;
       if (nRail == 0u) continue;
-      uint nTerr = texelFetch(uTerrainTex, ntc, 0).r;
+      uint nTerr = texelFetch(uTerrainTex, mapTx(ntc), 0).r;
       if ((nTerr & 0x80u) != 0u) continue; // land tile, no bridge
       ivec2 lp = fp - ntc * 2;
       if (isBridgePixel(nRail, lp)) hitBridge = true;
@@ -132,7 +132,7 @@ void main() {
 
   if (hitRail) {
     float railAlpha = uRailAlpha * realCov;
-    uint tileRaw = texelFetch(uTileTex, tc, 0).r;
+    uint tileRaw = texelFetch(uTileTex, mapTx(tc), 0).r;
     uint owner = tileRaw & uint(OWNER_MASK);
     // Читаемость: рельс контрастирует с ЗАЛИВКОЙ территории под ним (palette 0.25),
     // а не красится в цвет владельца. Светлый фон → почти чёрный рельс, тёмный →

@@ -245,6 +245,30 @@ export function closestTwoTiles(
   // 10 % тика, уходивших в GameMap.x). Порядок сортировки и результат
   // байт-в-байт прежние: компаратор сравнивает те же значения x, sort стабилен.
   const w = gm.width();
+  // terron 15.10 ПЕРФ: «ближайший из набора к ОДНОЙ точке» — так зовут почти
+  // все места (стройка наций, на каждого кандидата). Раньше — массив объектов
+  // и сортировка ВСЕГО набора по x ради одной точки. Здесь линейный проход с
+  // тем же исходом: при сортированном обходе побеждает первый с наименьшей
+  // дистанцией, то есть минимум по (дистанция, x, исходный порядок) — sort
+  // стабилен. Сторож — tests/ClosestTwoTilesSinglePoint.test.ts.
+  if (Array.isArray(y) && y.length === 1) {
+    const t = y[0] as TileRef;
+    const tx = t % w;
+    const ty = (t / w) | 0;
+    let best: TileRef | null = null;
+    let bestD = Infinity;
+    let bestX = Infinity;
+    for (const ref of x) {
+      const rx = ref % w;
+      const d = Math.abs(rx - tx) + Math.abs(((ref / w) | 0) - ty);
+      if (d < bestD || (d === bestD && rx < bestX)) {
+        best = ref;
+        bestD = d;
+        bestX = rx;
+      }
+    }
+    return best === null ? null : { x: best, y: t };
+  }
   const xs: { ref: TileRef; x: number; y: number }[] = [];
   for (const ref of x) xs.push({ ref, x: ref % w, y: (ref / w) | 0 });
   const ys: { ref: TileRef; x: number; y: number }[] = [];

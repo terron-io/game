@@ -227,6 +227,29 @@ export function unitProgramSources(): [string, string] {
   ];
 }
 
+interface UnitInstance {
+  x: number;
+  y: number;
+  ownerID: number;
+  atlasIdx: number;
+  flags: number;
+  angleByte: number;
+  isMissile: boolean;
+  isShell: boolean;
+  lastX: number;
+  lastY: number;
+}
+
+/** Одинаковы ли два набора id (порядок не важен). */
+export function sameIdSet(
+  a: ReadonlySet<number>,
+  b: ReadonlySet<number> | null | undefined,
+): boolean {
+  if (b === null || b === undefined || a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
 export class UnitPass {
   private gl: WebGL2RenderingContext;
   private settings: RenderSettings;
@@ -485,18 +508,22 @@ export class UnitPass {
    * пересборке, и на точечном обновлении: разъехавшиеся копии дали бы юнит,
    * который после инкремента выглядит иначе, чем после пересборки.
    */
-  private instanceOf(unit: UnitState): {
-    x: number;
-    y: number;
-    ownerID: number;
-    atlasIdx: number;
-    flags: number;
-    angleByte: number;
-    isMissile: boolean;
-    isShell: boolean;
-    lastX: number;
-    lastY: number;
-  } | null {
+  // terron 14.10: один объект на все вызовы — результат читают сразу и не
+  // хранят (раньше новый объект на КАЖДЫЙ юнит каждого тика = мусор для JSC).
+  private readonly instScratch: UnitInstance = {
+    x: 0,
+    y: 0,
+    ownerID: 0,
+    atlasIdx: 0,
+    flags: 0,
+    angleByte: 0,
+    isMissile: false,
+    isShell: false,
+    lastX: 0,
+    lastY: 0,
+  };
+
+  private instanceOf(unit: UnitState): UnitInstance | null {
     if (!unit.isActive) return null;
 
     // terron: ПОДЛОДКИ. subState: 1 = подлодка засвечена, 2 = ещё не стреляла.
@@ -602,19 +629,19 @@ export class UnitPass {
     }
 
     const isAviation = AVIATION_TYPES.has(unit.unitType);
-    return {
-      x,
-      y,
-      ownerID: unit.ownerID,
-      atlasIdx,
-      flags,
-      angleByte,
-      // Авиация едет в тот же буфер, что и ракеты: рисуется ПОСЛЕ строений.
-      isMissile: MISSILE_TYPES.has(unit.unitType) || isAviation,
-      isShell: unit.unitType === UT_SHELL && unit.lastPos !== unit.pos,
-      lastX,
-      lastY,
-    };
+    const o = this.instScratch;
+    o.x = x;
+    o.y = y;
+    o.ownerID = unit.ownerID;
+    o.atlasIdx = atlasIdx;
+    o.flags = flags;
+    o.angleByte = angleByte;
+    // Авиация едет в тот же буфер, что и ракеты: рисуется ПОСЛЕ строений.
+    o.isMissile = MISSILE_TYPES.has(unit.unitType) || isAviation;
+    o.isShell = unit.unitType === UT_SHELL && unit.lastPos !== unit.pos;
+    o.lastX = lastX;
+    o.lastY = lastY;
+    return o;
   }
 
   /**
@@ -862,6 +889,10 @@ export class UnitPass {
     this.needsFullRebuild = true;
   }
   setAllies(allies: Set<number>): void {
+    // terron 14.10: зовётся КАЖДЫЙ тик (Renderer.updateNames) новым Set'ом.
+    // Без сравнения точечное обновление юнитов не работало НИКОГДА — каждый
+    // тик шла полная пересборка буфера. Союзы меняются редко.
+    if (sameIdSet(allies, this.friendlyOwners)) return;
     this.friendlyOwners = allies;
     this.needsFullRebuild = true;
   }

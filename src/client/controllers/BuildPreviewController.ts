@@ -114,28 +114,39 @@ export class BuildPreviewController implements Controller {
     // The shader treats (tileX + 0.5, tileY + 0.5) as the icon center (so an
     // integer tile coord centers on that tile), so we subtract 0.5 here to
     // place the icon exactly under the cursor.
+    // terron 15.10 ЛАГИ ТЕЛЕФОНОВ: тот же гост в той же точке рендеру не
+    // пересылаем — каждый вызов копировал объект госта и гонял все проходы
+    // госта (ценник, рельсы, круг, уровень) 60 раз в секунду, даже когда
+    // курсор стоит (на телефоне — почти всегда).
+    let sentGhost: typeof this.lastGhostData = null;
+    let sentX = NaN;
+    let sentY = NaN;
     const cursorLoop = () => {
-      if (this.lastGhostData !== null) {
-        const g = this.lastGhostData;
+      const g = this.lastGhostData;
+      if (g !== null) {
+        let x: number;
+        let y: number;
         // terron: если постройку сдвинет на другой тайл — рисуем ghost ТАМ (снап на integer-
         // тайл), а не под курсором. Иначе — плавно следуем за курсором. Спека: airport.md
         if (g.snapTileX !== null && g.snapTileY !== null) {
-          this.view.updateGhostPreview({
-            ...g,
-            tileX: g.snapTileX,
-            tileY: g.snapTileY,
-          });
+          x = g.snapTileX;
+          y = g.snapTileY;
         } else {
           const w = this.transformHandler.screenToWorldCoordinatesFloat(
             this.mousePos.x,
             this.mousePos.y,
           );
-          this.view.updateGhostPreview({
-            ...g,
-            tileX: w.x - 0.5,
-            tileY: w.y - 0.5,
-          });
+          x = w.x - 0.5;
+          y = w.y - 0.5;
         }
+        if (g !== sentGhost || x !== sentX || y !== sentY) {
+          sentGhost = g;
+          sentX = x;
+          sentY = y;
+          this.view.updateGhostPreview({ ...g, tileX: x, tileY: y });
+        }
+      } else {
+        sentGhost = null;
       }
       requestAnimationFrame(cursorLoop);
     };
@@ -546,7 +557,7 @@ export class BuildPreviewController implements Controller {
       canUpgrade: u.canUpgrade !== false,
       cost: Number(cost),
       showCost: this.userSettings.cursorCostLabel(),
-      canAfford: myPlayer.gold() >= cost,
+      canAfford: cost <= 0n || myPlayer.gold() >= cost,
       ghostRailPaths: u.ghostRailPaths,
       overlappingRailroads: u.overlappingRailroads,
       ownerID: myPlayer.smallID(),

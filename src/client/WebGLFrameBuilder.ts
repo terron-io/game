@@ -7,6 +7,7 @@ import { GameView } from "../core/game/GameView";
 import { flagImageUrl, flagImageUrlSync } from "./Cosmetics";
 import { fairBotCosmetics } from "./FairBotCosmetics";
 import { perfHud } from "./PerfHud";
+import { isSkinDemoActive } from "./SkinDemoState";
 import { currentVisualStyleId } from "./VisualStyleStore";
 import { uploadFrameData } from "./render/frame/Upload";
 import {
@@ -61,6 +62,10 @@ export class WebGLFrameBuilder {
   private localPlayerSmallID = 0;
   // Scratch buffer for terrain-delta uploads (parallel to the refs list).
   private terrainDeltaBytes: Uint8Array = new Uint8Array(0);
+  // terron 15.10: строки карты, задетые сменой рельефа в этом ходе.
+  private terrainDirtyRows: Uint8Array = new Uint8Array(0);
+  private readonly terrainRowRuns: number[] = [];
+  private static readonly TERRAIN_ROWS_MIN_REFS = 8;
   /**
    * terron (визуальные стили): стиль красит НЕ ТОЛЬКО землю. Цвета игроков —
    * общий источник для территории, границ, юнитов, зданий и ников: без грейда
@@ -117,6 +122,9 @@ export class WebGLFrameBuilder {
     dim: number;
     aspect: number;
   } | null {
+    // terron 06.10: в демо скина примеряемый скин уже в косметике игрока —
+    // ручной/резолвнутый dev-skin его бы перебил.
+    if (isSkinDemoActive()) return null;
     try {
       const raw = localStorage.getItem("dev-skin");
       if (!raw) return null;
@@ -176,8 +184,8 @@ export class WebGLFrameBuilder {
     lap("fortShots");
     this.syncClosedCountries(gameView);
     lap("closed");
-    uploadFrameData(this.view, gameView.frameData());
-    lap("upload");
+    // Под-шаги заливки замеряются внутри (upload:units, upload:names…).
+    uploadFrameData(this.view, gameView.frameData(), { lap });
     perfHud.noteIngest(worstStep, worstMs, gameView.ticks());
     const ms = Math.round(performance.now() - t0);
     if (ms > 800 && !this.slowIngestReported) {
@@ -240,7 +248,7 @@ export class WebGLFrameBuilder {
 
   /**
    * terron: ЗАКРЫТАЯ СТРАНА — раз в секунду пересчитываем, чьи подписи войск на
-   * карте скрыты от нас (штаб стоит и это не мы/не наша команда). Дёшево:
+   * карте скрыты от нас (штаб стоит и это не мы/не наша команда/не союзник). Дёшево:
    * штабов единицы, проходим только их владельцев.
    */
   private lastHiddenKey = "";
@@ -310,6 +318,41 @@ export class WebGLFrameBuilder {
   private syncTerrainDeltas(gameView: GameView): void {
     const refs = gameView.recentlyUpdatedTerrainTiles();
     if (refs.length === 0) return;
+    // terron 15.10 ПЕРФ: водная ядерка / Терраформинг меняют тысячи тайлов
+    // (воронка + пересчёт высот и берега), а каждый шёл СВОИМ texSubImage2D
+    // 1×1 — прод perf_summary: шаг «terrain» p50 98 мс, p90 470 мс. Теперь
+    // задетые строки заливаются участками из массива рельефа карты (он и так
+    // лежит в памяти). Пара тайлов — по-старому: там это дешевле.
+    if (refs.length >= WebGLFrameBuilder.TERRAIN_ROWS_MIN_REFS) {
+      const w = gameView.width();
+      const h = gameView.height();
+      if (this.terrainDirtyRows.length !== h) {
+        this.terrainDirtyRows = new Uint8Array(h);
+      }
+      const rows = this.terrainDirtyRows;
+      let minY = h;
+      let maxY = -1;
+      for (let i = 0; i < refs.length; i++) {
+        const y = (refs[i] / w) | 0;
+        rows[y] = 1;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const runs = this.terrainRowRuns;
+      runs.length = 0;
+      let y = minY;
+      while (y <= maxY) {
+        if (rows[y] === 0) {
+          y++;
+          continue;
+        }
+        const y0 = y;
+        while (y <= maxY && rows[y] === 1) rows[y++] = 0;
+        runs.push(y0, y - 1);
+      }
+      this.view.applyTerrainRows(gameView.terrainRaw(), runs);
+      return;
+    }
     if (this.terrainDeltaBytes.length < refs.length) {
       this.terrainDeltaBytes = new Uint8Array(refs.length);
     }

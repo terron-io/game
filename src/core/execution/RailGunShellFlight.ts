@@ -9,9 +9,7 @@
 // Летит по прямой на большой скорости: на максимальной дальности это доли
 // секунды. Раньше попадание было мгновенным (телепорт), и выстрел вообще не
 // читался глазом.
-import {
-  TERRON_RAILGUN_SHELL_SPEED,
-} from "../configuration/TerronTuning";
+import { TERRON_RAILGUN_SHELL_SPEED } from "../configuration/TerronTuning";
 import { Execution, Game, Player, Unit, UnitType } from "../game/Game";
 import { TileRef } from "../game/GameMap";
 import { MotionPlanRecord } from "../game/MotionPlans";
@@ -38,7 +36,7 @@ export class RailGunShellFlight implements Execution {
       return;
     }
     // Снаряд бесплатный: за выстрел уже заплачено при постановке цели.
-    this.shell = this.player.buildUnit(UnitType.RailGunShell, this.from, {
+    this.shell = this.player.buildUnitPrepaid(UnitType.RailGunShell, this.from, {
       targetTile: this.to,
     });
 
@@ -68,6 +66,13 @@ export class RailGunShellFlight implements Execution {
 
   tick(_ticks: number): void {
     if (this.shell === undefined) {
+      this.active = false;
+      return;
+    }
+    // terron 13.10: снаряд снесло чужим взрывом в полёте — выстрел пропал.
+    // Без этой проверки delete()/move() по мёртвому юниту бросали и роняли
+    // симуляцию у всех (телеметрия 15.09, «cannot delete … not active»).
+    if (!this.shell.isActive()) {
       this.active = false;
       return;
     }

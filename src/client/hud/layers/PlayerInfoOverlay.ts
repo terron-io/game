@@ -32,6 +32,7 @@ import {
   isDevSite,
   renderDuration,
   renderNumber,
+  renderSignedNumber,
   renderTroops,
   translateText,
 } from "../../Utils";
@@ -361,7 +362,11 @@ export class PlayerInfoOverlay extends LitElement implements Controller {
     // terron: Закрытая страна — цифры чужой закрытой страны скрыты («???»).
     const hidden = this.game.statsHiddenFor(player);
     const num = (v: number | bigint, troops = false): string =>
-      hidden ? "???" : troops ? renderTroops(Number(v)) : renderNumber(v);
+      hidden
+        ? "???"
+        : troops
+          ? renderTroops(Number(v))
+          : renderSignedNumber(v);
 
     if (isAllied) {
       const alliance = myPlayer

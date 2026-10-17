@@ -34,6 +34,13 @@ export class Client {
   // именно по нему рисуется значок «забег с телефона». Мутабельно —
   // «мышь» может стать «смешанным» посреди матча.
   public inputMode: InputMode | undefined = undefined;
+  // terron 15.10: сколько раз игрок вернулся в ИДУЩИЙ матч новым сокетом
+  // (F5, обрыв, убитое системой приложение) — для тест-кейса тестеров.
+  public rejoins = 0;
+  // terron 15.10 вечер: схема управления игрока (сообщение aim_layout) и
+  // сколько приказов он отдал, пока она не «классика» (тест-кейс тестеров).
+  public aimLayout: string | undefined = undefined;
+  public aimCommands = 0;
   // terron 29.09: сырой UA апгрейда — для журнала мультиокон (Archive.reportMatchClients).
   // Не персистится: после рестарта сервера у резюмнутых клиентов пусто.
   public userAgent: string | undefined = undefined;

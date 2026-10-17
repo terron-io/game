@@ -46,7 +46,7 @@ import { IconProgram } from "./IconProgram";
 import { StatusIconProgram } from "./StatusIconProgram";
 import { formatTroops, layoutString } from "./TextLayout";
 import { TextProgram } from "./TextProgram";
-import type { PlayerSlot } from "./Types";
+import type { ParsedAtlas, PlayerSlot } from "./Types";
 import { LINES_PER_PLAYER, MAX_CHARS } from "./Types";
 
 export class NamePass {
@@ -66,7 +66,9 @@ export class NamePass {
   private textProgram: TextProgram;
   private iconProgram: IconProgram;
   private statusIconProgram: StatusIconProgram;
-  private debugProgram: DebugProgram;
+  // terron 04.10: лениво — рамки ников нужны только при nameDebug.
+  private debugProgram: DebugProgram | null = null;
+  private atlasForDebug: ParsedAtlas;
 
   // Atlas + glyph data
   private glyph: GlyphTables;
@@ -77,6 +79,8 @@ export class NamePass {
   private smallIDToPlayerID: Map<number, string>;
   private slots: Map<string, PlayerSlot> = new Map();
   private maxPlayers: number;
+  /** Число выданных слотов (индексы 0..slotCount-1 заняты). */
+  private slotCount = 0;
   private playerColors: Map<string, [number, number, number]> = new Map();
   private flagAtlas: FlagAtlasArray;
   private emojiCharToIndex: Map<string, number>;
@@ -90,6 +94,13 @@ export class NamePass {
   private playerDataDirty = false;
   private stringDataDirty = false;
   private cursorDataDirty = false;
+  // terron 15.10 ПЕРФ: заливаем только изменённый диапазон строк. Раньше любой
+  // изменившийся ник/войска (а войска меняются каждый ход) гнал в текстуры
+  // таблицы на ВСЕ 1024 места — ~512 КБ на ход, при сотне-другой игроков.
+  private strRowMin = Infinity;
+  private strRowMax = -1;
+  private pdRowMin = Infinity;
+  private pdRowMax = -1;
 
   // Reusable buffers for text layout
   private stringRow: Uint16Array;
@@ -203,12 +214,7 @@ export class NamePass {
       this.playerDataTex,
       this.maxPlayers,
     );
-    this.debugProgram = new DebugProgram(
-      gl,
-      atlas,
-      this.playerDataTex,
-      this.maxPlayers,
-    );
+    this.atlasForDebug = atlas;
   }
 
   // -------------------------------------------------------------------------
@@ -336,6 +342,10 @@ export class NamePass {
         };
         this.slots.set(p.id, slot);
         this.resolveSlotFlag(slot);
+        this.slotCount = Math.min(
+          this.maxPlayers,
+          Math.max(this.slotCount, slot.index + 1),
+        );
       } else {
         nextSlotIndex = Math.max(
           nextSlotIndex,
@@ -510,6 +520,8 @@ export class NamePass {
     this.cpuCursorData.set(this.cursorRow, off);
     this.stringDataDirty = true;
     this.cursorDataDirty = true;
+    if (row < this.strRowMin) this.strRowMin = row;
+    if (row > this.strRowMax) this.strRowMax = row;
 
     return halfWidth;
   }
@@ -550,8 +562,7 @@ export class NamePass {
     d[off + 18] = slot.static.smallID;
     // terron: НАЦИЯ (Франция, Россия…) — не то же, что племя-бот: у наций свой,
     // более мягкий порог отсечения ника (см. name.vert.glsl).
-    d[off + 19] =
-      slot.static.playerType === PlayerTypeEnum.Nation ? 1.0 : 0.0;
+    d[off + 19] = slot.static.playerType === PlayerTypeEnum.Nation ? 1.0 : 0.0;
 
     // Column 5: crown, traitor, disconnected, alliance
     d[off + 20] = slot.crown ? 1.0 : 0.0;
@@ -572,6 +583,8 @@ export class NamePass {
     d[off + 31] = 0;
 
     this.playerDataDirty = true;
+    if (slot.index < this.pdRowMin) this.pdRowMin = slot.index;
+    if (slot.index > this.pdRowMax) this.pdRowMax = slot.index;
   }
 
   // -------------------------------------------------------------------------
@@ -598,57 +611,73 @@ export class NamePass {
     if (this.slots.size === 0) return;
 
     const gl = this.gl;
-    if (this.stringDataDirty) {
+    // 15.10: только строки [min, max] — смещение в элементах (WebGL2).
+    const s0 = this.strRowMin;
+    const sRows = this.strRowMax - s0 + 1;
+    if (this.stringDataDirty && sRows > 0) {
       gl.bindTexture(gl.TEXTURE_2D, this.stringTex);
       gl.texSubImage2D(
         gl.TEXTURE_2D,
         0,
         0,
-        0,
+        s0,
         MAX_CHARS,
-        this.maxPlayers * LINES_PER_PLAYER,
+        sRows,
         gl.RED_INTEGER,
         gl.UNSIGNED_SHORT,
         this.cpuStringData,
+        s0 * MAX_CHARS,
       );
-      this.stringDataDirty = false;
     }
-    if (this.cursorDataDirty) {
+    if (this.cursorDataDirty && sRows > 0) {
       gl.bindTexture(gl.TEXTURE_2D, this.cursorTex);
       gl.texSubImage2D(
         gl.TEXTURE_2D,
         0,
         0,
-        0,
+        s0,
         MAX_CHARS,
-        this.maxPlayers * LINES_PER_PLAYER,
+        sRows,
         gl.RED,
         gl.FLOAT,
         this.cpuCursorData,
+        s0 * MAX_CHARS,
       );
-      this.cursorDataDirty = false;
     }
-    if (this.playerDataDirty) {
+    this.stringDataDirty = false;
+    this.cursorDataDirty = false;
+    this.strRowMin = Infinity;
+    this.strRowMax = -1;
+    const p0 = this.pdRowMin;
+    const pRows = this.pdRowMax - p0 + 1;
+    if (this.playerDataDirty && pRows > 0) {
       gl.bindTexture(gl.TEXTURE_2D, this.playerDataTex);
       gl.texSubImage2D(
         gl.TEXTURE_2D,
         0,
         0,
-        0,
+        p0,
         8,
-        this.maxPlayers,
+        pRows,
         gl.RGBA,
         gl.FLOAT,
         this.cpuPlayerData,
+        p0 * 32,
       );
-      this.playerDataDirty = false;
     }
+    this.playerDataDirty = false;
+    this.pdRowMin = Infinity;
+    this.pdRowMax = -1;
 
     this.textProgram.draw(
       cameraMatrix,
       this.settings,
       this.vao,
-      this.maxPlayers,
+      // terron 15.10 ЛАГИ ТЕЛЕФОНОВ: рисуем только занятые слоты. Буферы
+      // рассчитаны на 1024 игрока (ClientGameRunner), и проход каждый кадр
+      // запускал 1024×2×32 квадов текста + иконки — в десятки раз больше,
+      // чем игроков в матче. Слоты выдаются подряд с нуля.
+      this.slotCount,
       ambient,
       this.highlightOwnerID,
       this.myOwnerID,
@@ -662,11 +691,23 @@ export class NamePass {
       this.settings,
       this.vao,
       this.myOwnerID,
+      this.slotCount,
     );
-    this.iconProgram.draw(cameraMatrix, this.settings, this.vao, this.myOwnerID);
+    this.iconProgram.draw(
+      cameraMatrix,
+      this.settings,
+      this.vao,
+      this.myOwnerID,
+      this.slotCount,
+    );
 
     if (this.settings.passEnabled.nameDebug) {
-      this.debugProgram.draw(cameraMatrix, this.settings, this.vao);
+      (this.debugProgram ??= new DebugProgram(
+        this.gl,
+        this.atlasForDebug,
+        this.playerDataTex,
+        this.maxPlayers,
+      )).draw(cameraMatrix, this.settings, this.vao);
     }
   }
 
@@ -680,7 +721,7 @@ export class NamePass {
     this.iconProgram.dispose();
     this.flagAtlas.dispose();
     this.statusIconProgram.dispose();
-    this.debugProgram.dispose();
+    this.debugProgram?.dispose();
     gl.deleteTexture(this.glyphMetricsTex);
     gl.deleteTexture(this.cursorTex);
     gl.deleteTexture(this.stringTex);

@@ -7,6 +7,7 @@ import { GameView } from "../../../core/game/GameView";
 import { Controller } from "../../Controller";
 import { MultiTabDetector } from "../../MultiTabDetector";
 import { translateText } from "../../Utils";
+import { TSM_STYLE } from "../SettingsUi";
 
 @customElement("multi-tab-modal")
 export class MultiTabModal extends LitElement implements Controller {
@@ -118,76 +119,149 @@ export class MultiTabModal extends LitElement implements Controller {
       return html``;
     }
 
+    const pct = Math.max(
+      0,
+      Math.min(100, (this.countdown / (this.duration / 1000)) * 100),
+    );
     return html`
-      <div
-        class="fixed inset-0 z-50 overflow-auto bg-red-500/20 flex items-center justify-center"
-      >
-        <div
-          class="relative p-6 bg-white dark:bg-gray-800 rounded-xl shadow-xl max-w-md w-full m-4 transition-all transform"
-        >
-          <div class="flex items-center justify-between mb-4">
-            <h2 class="text-2xl font-bold text-red-600 dark:text-red-400">
-              ${translateText("multi_tab.warning")}
-            </h2>
-            <div
-              class="px-2 py-1 bg-red-600 text-white text-xs font-bold rounded-full animate-pulse"
-            >
-              ${translateText("multi_tab.recording")}
-            </div>
+      ${TSM_STYLE}
+      <style>
+        /* terron 16.10: штраф за вторую вкладку — лист в стиле главной, но с
+           красной рамкой: это предупреждение, не обычное окно. */
+        .tsm-overlay.tsm-root.mtm-root {
+          background: rgba(168, 67, 43, 0.22);
+          overflow: auto;
+        }
+        .mtm-root .tsm-panel {
+          border-color: var(--t-red);
+        }
+        .mtm-root .tsm-title {
+          color: var(--t-red);
+          font-size: 20px;
+        }
+        .mtm-root .mtm-rec {
+          flex: 0 0 auto;
+          padding: 4px 8px;
+          font: 600 11px/1 var(--t-mono);
+          letter-spacing: 0.08em;
+          text-transform: uppercase;
+          color: #fff;
+          background: var(--t-red);
+          animation: mtm-blink 1.2s infinite ease-in-out;
+        }
+        @keyframes mtm-blink {
+          0%,
+          100% {
+            opacity: 1;
+          }
+          50% {
+            opacity: 0.45;
+          }
+        }
+        .mtm-root .mtm-body {
+          padding: 4px 16px 16px;
+        }
+        .mtm-root .mtm-p {
+          margin: 0 0 12px;
+          font: 400 14px/1.4 var(--t-body);
+          color: var(--t-ink);
+        }
+        .mtm-root .mtm-p.mtm-soft {
+          font-size: 12.5px;
+          color: var(--t-ink-soft);
+        }
+        .mtm-root .mtm-p.mtm-warn {
+          margin: 10px 0 0;
+          font: 600 12px/1.35 var(--t-body);
+          color: var(--t-red);
+        }
+        .mtm-root .mtm-log {
+          margin: 0 0 12px;
+          padding: 10px 12px;
+          border: 1px solid var(--t-line);
+          background: var(--t-parchment);
+          font: 400 12px/1.5 var(--t-mono);
+        }
+        .mtm-root .mtm-log-row {
+          display: flex;
+          justify-content: space-between;
+          gap: 12px;
+        }
+        .mtm-root .mtm-log-k {
+          flex: 0 0 auto;
+          color: var(--t-ink-soft);
+        }
+        .mtm-root .mtm-log-v {
+          min-width: 0;
+          overflow-wrap: anywhere;
+          text-align: right;
+          color: var(--t-red);
+        }
+        .mtm-root .mtm-count {
+          font: 600 22px/1 var(--t-display);
+          color: var(--t-red);
+        }
+        .mtm-root .mtm-bar {
+          height: 8px;
+          margin: 0 0 12px;
+          border: 1px solid var(--t-ink);
+          background: var(--t-parchment);
+        }
+        .mtm-root .mtm-bar-fill {
+          height: 100%;
+          background: var(--t-red);
+          transition: width 1s linear;
+        }
+      </style>
+      <div class="tsm-overlay tsm-root mtm-root">
+        <div class="tsm-panel">
+          <div class="tsm-head">
+            <h2 class="tsm-title">${translateText("multi_tab.warning")}</h2>
+            <div class="mtm-rec">${translateText("multi_tab.recording")}</div>
           </div>
 
-          <p class="mb-4 text-gray-800 dark:text-gray-200">
-            ${translateText("multi_tab.detected")}
-          </p>
+          <div class="mtm-body">
+            <p class="mtm-p">${translateText("multi_tab.detected")}</p>
 
-          <div
-            class="mb-4 p-3 bg-gray-100 dark:bg-gray-900 rounded-md text-sm font-mono"
-          >
-            <div class="flex justify-between mb-1">
-              <span class="text-gray-500 dark:text-gray-400">IP:</span>
-              <span class="text-red-600 dark:text-red-400">${this.fakeIp}</span>
+            <div class="mtm-log">
+              <div class="mtm-log-row">
+                <span class="mtm-log-k">IP:</span>
+                <span class="mtm-log-v">${this.fakeIp}</span>
+              </div>
+              <div class="mtm-log-row">
+                <span class="mtm-log-k"
+                  >${translateText("multi_tab.fingerprint")}</span
+                >
+                <span class="mtm-log-v">${this.deviceFingerprint}</span>
+              </div>
+              <div class="mtm-log-row">
+                <span class="mtm-log-k"
+                  >${translateText("multi_tab.reported")}</span
+                >
+                <span class="mtm-log-v"
+                  >${this.reported ? "TRUE" : "FALSE"}</span
+                >
+              </div>
             </div>
-            <div class="flex justify-between mb-1">
-              <span class="text-gray-500 dark:text-gray-400"
-                >${translateText("multi_tab.fingerprint")}</span
-              >
-              <span class="text-red-600 dark:text-red-400"
-                >${this.deviceFingerprint}</span
-              >
+
+            <p class="mtm-p">
+              ${translateText("multi_tab.please_wait")}
+              <span class="mtm-count">${this.countdown}</span>
+              ${translateText("multi_tab.seconds")}
+            </p>
+
+            <div class="mtm-bar">
+              <div class="mtm-bar-fill" style="width: ${pct}%"></div>
             </div>
-            <div class="flex justify-between">
-              <span class="text-gray-500 dark:text-gray-400"
-                >${translateText("multi_tab.reported")}</span
-              >
-              <span class="text-red-600 dark:text-red-400"
-                >${this.reported ? "TRUE" : "FALSE"}</span
-              >
-            </div>
+
+            <p class="mtm-p mtm-soft">
+              ${translateText("multi_tab.explanation")}
+            </p>
+
+            <p class="mtm-p mtm-warn">
+              Repeated violations may result in permanent account suspension.
+            </p>
           </div>
-
-          <p class="mb-4 text-gray-800 dark:text-gray-200">
-            ${translateText("multi_tab.please_wait")}
-            <span class="font-bold text-xl">${this.countdown}</span>
-            ${translateText("multi_tab.seconds")}
-          </p>
-
-          <div
-            class="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2.5 mb-4"
-          >
-            <div
-              class="bg-red-600 dark:bg-red-500 h-2.5 rounded-full transition-all duration-1000 ease-linear w-(--width)"
-              style="--width: ${(this.countdown / (this.duration / 1000)) *
-              100}%"
-            ></div>
-          </div>
-
-          <p class="text-sm text-gray-600 dark:text-gray-400">
-            ${translateText("multi_tab.explanation")}
-          </p>
-
-          <p class="mt-3 text-xs text-red-500 font-semibold">
-            Repeated violations may result in permanent account suspension.
-          </p>
         </div>
       </div>
     `;

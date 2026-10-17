@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- terron 07.10: Реактивные дроны — стреловидный дрон с реактивным следом (как колонка 41 icon-atlas) -->
+  <polygon points="54,10 38,44 31,37 24,52 20,48 27,33 20,26" fill="#fff"/>
+  <g stroke="#fff" stroke-linecap="round">
+    <line x1="22" y1="46" x2="6" y2="62" stroke-width="4"/>
+    <line x1="16" y1="40" x2="4" y2="50" stroke-width="3"/>
+    <line x1="28" y1="52" x2="18" y2="63" stroke-width="3"/>
+  </g>
+</svg>

@@ -35,6 +35,7 @@ import { buttonFor, slotIsReplaced } from "../../UltSlots";
 import { ultLockedForMe } from "../../UltUnlocks";
 import { ultStatLines } from "../../UnitCatalog";
 import { L, renderNumber, translateText } from "../../Utils";
+import { airportLevelLandsTroops } from "../../../core/configuration/TerronTuning";
 import { BUILD_DESC_PARAMS } from "../../WikiNumbers";
 import { BuildItemDisplay, BuildMenu, flattenedBuildTable } from "./BuildMenu";
 import { ChatIntegration } from "./ChatIntegration";
@@ -42,6 +43,7 @@ import { donateOffByMode, donateOffText } from "./DonateGate";
 import { EmojiTable } from "./EmojiTable";
 import { PlayerActionHandler } from "./PlayerActionHandler";
 import { PlayerPanel } from "./PlayerPanel";
+import { hiddenBuild } from "../../SiloGate";
 import { TooltipItem } from "./RadialMenu";
 
 import { EventBus } from "../../../core/EventBus";
@@ -477,9 +479,13 @@ export function castHiddenByGate(
   t: UnitType,
   isUnitDisabled: (u: UnitType) => boolean,
   hasUltimate: (u: UnitType) => boolean,
+  // terron 07.10: ШПИОНАЖ — украденная «Шпионом» активка доступна, пока стоит
+  // штаб шпионажа, независимо от здания её родной ульты. SPY.md
+  stolenAvailable: (u: UnitType) => boolean = () => false,
 ): boolean {
   const unlock = CAST_UNLOCKED_BY[t];
   if (unlock === undefined) return false;
+  if (stolenAvailable(t)) return false;
   if (!isUnitDisabled(unlock.building)) {
     return !hasUltimate(unlock.building);
   }
@@ -512,6 +518,10 @@ function createMenuElements(
         params.selected === params.myPlayer && !castsOnOwnLand,
         params.game.config(),
       );
+  // terron 16.10: шахта — только если из неё есть что пускать (SiloGate)
+  for (const t of [...unitTypes]) {
+    if (hiddenBuild(params.game, t)) unitTypes.delete(t);
+  }
 
   // terron 07.08: КАСТ УЛЬТЫ виден в АТАКЕ только ПОСЛЕ постройки его здания —
   // как слот-своп на десктопе. Пара берётся из реестра CAST_UNLOCKED_BY (МИРВ ←
@@ -527,10 +537,17 @@ function createMenuElements(
     if (slotIsReplaced(t, (u: UnitType) => params.myPlayer.hasUltimate(u))) {
       return true;
     }
+    // terron 07.10: ШПИОНАЖ — пока заряд не потрачен, «Шпиона» в меню нет: на
+    // его месте украденная активка («А → Б → А», как на панели). SPY.md
+    if (t === UnitType.Spy && params.myPlayer.stolenCasts().length > 0) {
+      return true;
+    }
     return castHiddenByGate(
       t,
       (u) => params.game.config().isUnitDisabled(u as never),
       (u) => params.myPlayer.hasUltimate(u),
+      // terron 07.10: заряд шпиона или поставка Ленд-лиза — общий гейт.
+      (u) => params.myPlayer.chargeCastAvailable(u),
     );
   };
   return flattenedBuildTable
@@ -586,7 +603,7 @@ function createMenuElements(
         tooltipItems: [
           { text: translateText(btn.nameKey), className: "title" },
           {
-            text: translateText(item.description ?? ""),
+            text: translateText(item.description ?? "", BUILD_DESC_PARAMS),
             className: "description",
           },
           {
@@ -622,9 +639,15 @@ export const airAssaultMenuElement: MenuElement = {
   name: "air_assault",
   disabled: (params: MenuElementParams) =>
     params.game.inSpawnPhase() ||
-    params.myPlayer.units(UnitType.Airport).length === 0 ||
+    // terron 12.10: десант — только с аэропорта 2-го уровня (AirportLevels).
+    !params.myPlayer
+      .units(UnitType.Airport)
+      .some(
+        (a) => !a.isUnderConstruction() && airportLevelLandsTroops(a.level()),
+      ) ||
     // terron: авиация — гасим, если не хватает золота на следующую высадку.
-    params.myPlayer.gold() < BigInt(params.myPlayer.nextAirAssaultCost()),
+    (params.myPlayer.nextAirAssaultCost() > 0 &&
+      params.myPlayer.gold() < BigInt(params.myPlayer.nextAirAssaultCost())),
   icon: airportIcon,
   color: COLORS.attack,
   // terron: авиация — цена следующей высадки под иконкой (как у построек). airport.md
@@ -902,10 +925,10 @@ export const attackMenuElement: MenuElement = {
   subMenu: (params: MenuElementParams) => {
     if (params === undefined) return [];
     const items = createMenuElements(params, "attack", "attack");
-    // terron: авиация — добавляем «высадку» в подменю атаки, если есть аэропорт
-    if (params.myPlayer.units(UnitType.Airport).length > 0) {
-      items.push(airAssaultMenuElement);
-    }
+    // terron: авиация — «высадка» в подменю атаки ВСЕГДА (владелец 15.10 ночь:
+    // «все опции должны быть всегда, доступна только при выполнении условий»);
+    // без аэропорта нужного уровня или золота — серая (см. disabled).
+    items.push(airAssaultMenuElement);
     // terron: звезду-ульту из АТАКИ УБРАЛИ — выбор/постройка ульты живёт в
     // СТРОЙКЕ (звезда там). В атаке появляется только МИРВ и только ПОСЛЕ
     // постройки «Ядерного завода» (фильтр в createMenuElements). ULTIMATES.md
@@ -1087,6 +1110,22 @@ export const boatMenuElement: MenuElement = {
   },
 };
 
+/**
+ * terron 15.10 вечер (тестер в «тз карты»: «сосед за рекой — центральная
+ * кнопка серая, надо искать абордаж, сбивает темп»; владелец: «просто меняй
+ * сразу на десант»): по суше не дойти, а лодкой можно — центр = ДЕСАНТ.
+ * Одна проверка на действие, доступность и иконку (MainRadialMenu).
+ */
+export function centerIsBoat(params: MenuElementParams): boolean {
+  if (params.game.inSpawnPhase()) return false;
+  if (!params.game.isLand(params.tile)) return false;
+  if (isFriendlyTarget(params) && !isDisconnectedTarget(params)) return false;
+  if (params.playerActions.canAttack) return false;
+  return params.playerActions.buildableUnits.some(
+    (u) => u.type === UnitType.TransportShip && u.canBuild !== false,
+  );
+}
+
 export const centerButtonElement: CenterButtonElement = {
   disabled: (params: MenuElementParams): boolean => {
     const tileOwner = params.game.owner(params.tile);
@@ -1107,6 +1146,7 @@ export const centerButtonElement: CenterButtonElement = {
     if (isFriendlyTarget(params) && !isDisconnectedTarget(params)) {
       return !params.playerActions.interaction?.canDonateTroops;
     }
+    if (centerIsBoat(params)) return false;
 
     return !params.playerActions.canAttack;
   },
@@ -1124,6 +1164,11 @@ export const centerButtonElement: CenterButtonElement = {
             troopsToDonate,
           );
         }
+      } else if (centerIsBoat(params)) {
+        params.playerActionHandler.handleBoatAttack(
+          params.myPlayer,
+          params.tile,
+        );
       } else {
         params.playerActionHandler.handleAttack(
           params.myPlayer,

@@ -4,6 +4,7 @@ import { ColorPalette } from "../../core/CosmeticSchemas";
 import { PatternDecoder } from "../../core/PatternDecoder";
 import { ClientID, PlayerCosmetics } from "../../core/Schemas";
 import { createRandomName } from "../../core/Util";
+import { TERRON_OUTCAST_LEVEL_TICKS } from "../../core/configuration/TerronTuning";
 import {
   BuildableUnit,
   Cell,
@@ -78,6 +79,13 @@ function staticFromUpdate(pu: PlayerUpdate): PlayerStatic {
   };
 }
 
+// terron 15.10 iOS: список из апдейта — только настоящий массив (копией).
+// Кривое поле (не массив / нет поля) даёт пустой список, а не исключение:
+// исключение здесь обрывало обход игроков тика, и рендер падал каждый тик.
+export function listOf<T>(v: readonly T[] | undefined): T[] {
+  return Array.isArray(v) ? v.slice() : [];
+}
+
 function stateFromUpdate(pu: PlayerUpdate): PlayerState {
   // embargoes: Set<PlayerID strings> on the wire, but the renderer stores
   // smallIDs (numbers). GameView fills these in via setEmbargoes() because
@@ -95,19 +103,24 @@ function stateFromUpdate(pu: PlayerUpdate): PlayerState {
     hasSpawned: pu.hasSpawned!,
     spawnTile: pu.spawnTile,
     lastDeleteUnitTick: pu.lastDeleteUnitTick!,
-    allies: pu.allies!.slice(),
+    allies: listOf(pu.allies),
     embargoes: [],
-    targets: pu.targets!.slice(),
-    outgoingAttacks: pu.outgoingAttacks!,
-    incomingAttacks: pu.incomingAttacks!,
-    outgoingAllianceRequests: pu.outgoingAllianceRequests!.slice(),
-    alliances: pu.alliances!,
-    outgoingEmojis: pu.outgoingEmojis!,
-    airborneBeachheads: pu.airborneBeachheads?.slice() ?? [],
+    targets: listOf(pu.targets),
+    outgoingAttacks: listOf(pu.outgoingAttacks),
+    incomingAttacks: listOf(pu.incomingAttacks),
+    outgoingAllianceRequests: listOf(pu.outgoingAllianceRequests),
+    alliances: listOf(pu.alliances),
+    outgoingEmojis: listOf(pu.outgoingEmojis),
+    airborneBeachheads: listOf(pu.airborneBeachheads),
     airborneAssaultsBuilt: pu.airborneAssaultsBuilt ?? 0,
     // terron: ультимейты — зафиксированный выбор (undefined = не выбран).
     ultimateChoice: pu.ultimateChoice,
+    stolenCasts: pu.stolenCasts?.slice(), // terron 07.10: ШПИОНАЖ
+    stolenSource: pu.stolenSource, // terron 07.10: ЛЕНД-ЛИЗ
+    outcastUntil: pu.outcastUntil,
+    debtLeft: pu.debtLeft,
     pirateShipReadyAt: pu.pirateShipReadyAt, // terron: ПИРАТСТВО — откат лодок
+    lateJoinImmuneUntil: pu.lateJoinImmuneUntil, // terron 14.10: поздний вход
     // terron: ультимейты — суммарные метрики (тултип слота).
     ultStolen: pu.ultStolen,
     ultStolenGained: pu.ultStolenGained,
@@ -425,7 +438,8 @@ export class PlayerView {
   // terron: ультимейты — живое достроенное ульт-здание (зеркало
   // PlayerImpl.hasUltimate для клиентских расчётов цен).
   hasUltimate(unitType: UnitType): boolean {
-    return this.units(unitType).some((u) => !u.isUnderConstruction());
+    // terron 15.10: без промежуточных массивов (зовётся с кадра/тика).
+    return this.game.hasBuiltUnitOf(this.smallID(), unitType);
   }
 
   // terron: авиация — цена СЛЕДУЮЩЕЙ высадки: min(1kk, (построено+1)·100k).
@@ -437,13 +451,61 @@ export class PlayerView {
   }
 
   // terron: ультимейты — зафиксированный выбор (null = ещё не использовал).
+  /** terron 07.10: ШПИОНАЖ — скопированные активки (порядок = порядок кражи). */
+  stolenCasts(): UnitType[] {
+    return (this.state.stolenCasts as UnitType[] | undefined) ?? [];
+  }
+
   ultimateChoice(): UnitType | null {
     return (this.state.ultimateChoice as UnitType | undefined) ?? null;
+  }
+
+  // ── terron 07.10: ЛЕНД-ЛИЗ (new-units/LENDLEASE.md) ─────────────────────
+  stolenSource(): UnitType | null {
+    return (this.state.stolenSource as UnitType | undefined) ?? null;
+  }
+
+  /** Пассив Ленд-лиза работает (зеркало ядра: цены со скидкой в меню). */
+  lendLeaseActive(): boolean {
+    return this.hasUltimate(UnitType.LendLease) && this.outcastLevel() === 0;
+  }
+
+  /** Тиков до конца «Изгоя» (0 — не изгой). */
+  outcastRemainingTicks(): number {
+    const until = this.state.outcastUntil ?? 0;
+    return Math.max(0, until - this.game.ticks());
+  }
+
+  /** «Изгой» 3 → 2 → 1 по минутам, 0 — нет. Та же арифметика, что в ядре. */
+  outcastLevel(): number {
+    const left = this.outcastRemainingTicks();
+    return left > 0 ? Math.ceil(left / TERRON_OUTCAST_LEVEL_TICKS) : 0;
+  }
+
+  debtLeft(): number {
+    return this.state.debtLeft ?? 0;
+  }
+
+  /**
+   * Чужая активка в заряде доступна прямо сейчас: штаб-источник жив (шпионаж,
+   * или Ленд-лиз без «Изгоя»). Зеркало PlayerImpl.castViaStolen для меню.
+   */
+  chargeCastAvailable(cast: UnitType): boolean {
+    if (!this.stolenCasts().includes(cast)) return false;
+    if (this.stolenSource() === UnitType.LendLease) {
+      return this.hasUltimate(UnitType.LendLease) && this.outcastLevel() === 0;
+    }
+    return this.hasUltimate(UnitType.Espionage);
   }
 
   /** terron: ПИРАТСТВО — тик, когда можно купить следующую лодку (0 — можно). */
   pirateShipReadyAt(): number {
     return this.state.pirateShipReadyAt ?? 0;
+  }
+
+  /** terron 14.10: тик конца личной защиты позднего входа (0 — не было). */
+  lateJoinImmuneUntil(): number {
+    return this.state.lateJoinImmuneUntil ?? 0;
   }
 
   // terron: ультимейты — суммарные метрики за матч (тултип слота ульты).
@@ -475,6 +537,11 @@ export class PlayerView {
     attackID?: string,
   ): Promise<{ id: string; positions: Cell[] }[]> {
     return this.game.worker.attackClusteredPositions(this.smallID(), attackID);
+  }
+
+  /** Сумма уровней достроенных юнитов типа — без промежуточных массивов. */
+  builtUnitLevels(type: UnitType): number {
+    return this.game.builtUnitLevelsOf(this.smallID(), type);
   }
 
   units(...types: UnitType[]): UnitView[] {
@@ -667,6 +734,29 @@ export class PlayerView {
     }
 
     return result;
+  }
+
+  /**
+   * terron 14.10 ПАМЯТЬ: то же, что hasTransitiveTarget, но ВСЕ цели разом в
+   * переданный Set. Статус имён спрашивал hasTransitiveTarget по каждому живому
+   * игроку, а та в командном матче строила массив всех игроков — O(N²) и N
+   * массивов за ход. Семантика та же: мои цели, цели союзников и тиммейтов.
+   */
+  collectTransitiveTargets(out: Set<number>): void {
+    out.clear();
+    for (const t of this.state.targets) out.add(t);
+    for (const allyID of this.state.allies) {
+      const ally = this.game.playerBySmallID(allyID) as PlayerView;
+      if (ally && ally.state) for (const t of ally.state.targets) out.add(t);
+    }
+    const myTeam = this.static.team;
+    if (myTeam !== null) {
+      this.game.forEachPlayerView((p) => {
+        if (p !== this && p.static.team === myTeam) {
+          for (const t of p.state.targets) out.add(t);
+        }
+      });
+    }
   }
 
   hasTransitiveTarget(sid: number): boolean {
